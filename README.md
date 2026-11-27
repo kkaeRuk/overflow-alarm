@@ -47,6 +47,22 @@ npm test           # vitest (모의 세션·ROI·화면 부품 29개)
 1~2단계 화면의 위험도·신뢰도·지연은 모두 모의 값이며, 화면에 "모의"로 표기한다.
 임계값·프로토타입 문장은 `src/lib/config.ts`에서만 바꾼다.
 
+## 배포 (GitHub Pages)
+
+- 주소: <https://kkaeruk.github.io/overflow-alarm/> (HTTPS)
+- 이 저장소는 `gh-pages` 브랜치의 정적 빌드 결과를 GitHub Pages(`Deploy from a branch` · `gh-pages` / root)로 서비스한다.
+  `main` 브랜치에는 소스만 두고, 빌드 산출물(`out/`)은 커밋하지 않는다.
+- 서브패스(`/overflow-alarm`) 배포라 빌드할 때 두 환경변수를 준다.
+
+```bash
+GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build
+# out/ 내용을 gh-pages 브랜치 루트로 올리고 .nojekyll 을 함께 둔다
+```
+
+- `next.config.ts`는 `GITHUB_PAGES=true`일 때만 `basePath`·`assetPrefix`를 `/overflow-alarm`으로 잡고,
+  `public/` 자산 경로는 `src/lib/config.ts`의 `publicAssetPath()`가 `NEXT_PUBLIC_BASE_PATH`를 앞에 붙인다.
+  로컬 `npm run dev` 에서는 둘 다 비어 있어 `http://localhost:3000` 그대로 동작한다.
+
 ## 샘플 영상 넣는 법
 
 `public/samples/` 에 아래 파일명으로 넣는다(설계서 §6.2, 720p H.264, 무음).
