@@ -1,0 +1,62 @@
+# CLAUDE.md — 프로젝트 규칙
+
+이 저장소는 DGIST 컴퓨터비전 기말발표용 데모 웹앱 "소리 없는 주방의 끓어 넘침 알리미"다.
+아래 규칙을 모든 작업에서 지킨다.
+
+## 스택
+
+Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
+(3단계에서 @huggingface/transformers 를 추가한다)
+
+## 원칙
+
+1. 존재하지 않는 API·패키지·모델명을 만들어 쓰지 마라. 확실하지 않으면 코드 대신
+   `확인 필요: ...` 주석을 남기고 나에게 물어라.
+2. 외부 호출은 전부 `src/lib/adapters/` 아래 인터페이스로 감싸라. 실제 구현과 mock 구현을
+   항상 함께 만든다.
+   - `interface VlmAdapter { caption(imageDataUrl: string): Promise<Caption> }`
+   - `interface EmbedAdapter { embed(text: string): Promise<number[]> }`
+3. API 키는 서버 라우트(`src/app/api/**`)에서만 읽는다. 클라이언트 번들에 키가 들어가면 안 된다.
+4. 파일을 통째로 다시 쓰지 말고 필요한 부분만 고친다. 각 단계가 끝나면 git commit 메시지를
+   제안한다.
+5. 각 단계가 끝나면 `npm run build`와 `npm run lint`를 통과시켜라. 실패하면 고칠 때까지
+   반복한다.
+6. 모든 임계값·프로토타입 문장·모델 설정은 `src/lib/config.ts` 한 곳에서만 온다. 컴포넌트에
+   숫자를 하드코딩하지 마라.
+
+## 금지
+
+- 실제로 측정하지 않은 성능 수치·정확도·지연을 UI, 주석, README에 쓰지 마라. 빈칸 또는
+  "측정 예정"으로 둔다.
+- 색만으로 상태를 구분하는 UI를 만들지 마라. 색 + 아이콘 + 텍스트를 함께 쓴다.
+- 초당 3회를 넘는 점멸 애니메이션을 만들지 마라(접근성 위반).
+
+## 이 저장소의 현재 상태
+
+- 완료: 1단계(화면 골격, 모의 세션) + 2단계(샘플·파일·웹캠 입력, ROI, 5fps 프레임 샘플링,
+  ROI 크롭 미리보기)
+- 다음: 3단계(모션 게이트 → VLM 캡셔닝 → 임베딩 판정, `src/lib/adapters/`, `pipeline.ts`,
+  `risk.ts`, `src/app/api/caption/route.ts`)
+
+## 파일 지도
+
+```
+src/app/page.tsx          단일 화면 (좌:우 = 3:2)
+src/app/layout.tsx        메타데이터·전역 스타일
+src/components/           TopBar, ModeSwitch, VideoCanvas, StateBadge, RiskChart,
+                          CaptionLog, SettingsPanel, StateIcon
+src/lib/config.ts         임계값·프로토타입 문장·샘플 목록·ROI 기본값·모의 세션 정의
+src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, RoiRect
+src/lib/mockSession.ts    90초 모의 세션 데이터 생성기(실제 추론 아님)
+src/lib/frame.ts          grabFrame(video, roi) + 5fps 샘플러
+src/lib/roi.ts            정규화 ROI 이동·크기 조절·정규화
+src/lib/evidence.ts       evidence 필드의 한국어 라벨
+src/store/session.ts      zustand: 모드·ROI·로그·차트·설정
+```
+
+## 말할 때의 원칙
+
+- 이 앱은 실시간으로 "판정"을 보여 주지만, 1~2단계에서는 판정이 모의 데이터다. 화면에서
+  모의임을 밝히는 표기를 지우지 마라.
+- 3Hz 초과 점멸, 색만으로 상태 구분, 측정하지 않은 수치 — 이 세 가지는 기능 추가보다 우선하는
+  제약이다.

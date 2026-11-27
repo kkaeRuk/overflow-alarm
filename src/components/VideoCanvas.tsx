@@ -1,0 +1,656 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { APP, HELP_TEXT, MOCK_SESSION, SAMPLES, findSample, publicAssetPath } from "@/lib/config";
+import { grabFrame, startFrameSampler } from "@/lib/frame";
+import {
+  describeRoi,
+  moveRoi,
+  rectFromPoints,
+  resizeRoi,
+  type CornerHandle,
+} from "@/lib/roi";
+import { clamp, formatClock, formatLatency } from "@/lib/util";
+import { useSessionStore } from "@/store/session";
+
+type DragState =
+  | { kind: "new"; startX: number; startY: number }
+  | { kind: "move"; startX: number; startY: number; originRoi: { x: number; y: number; w: number; h: number } }
+  | {
+      kind: "resize";
+      startX: number;
+      startY: number;
+      originRoi: { x: number; y: number; w: number; h: number };
+      handle: CornerHandle;
+    };
+
+interface VideoBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+const CORNER_CLASS: Record<CornerHandle, string> = {
+  nw: "-left-1.5 -top-1.5 cursor-nwse-resize",
+  ne: "-right-1.5 -top-1.5 cursor-nesw-resize",
+  sw: "-left-1.5 -bottom-1.5 cursor-nesw-resize",
+  se: "-right-1.5 -bottom-1.5 cursor-nwse-resize",
+};
+
+const CORNERS: CornerHandle[] = ["nw", "ne", "sw", "se"];
+
+type WebcamStatus = "idle" | "requesting" | "live" | "error" | "unsupported";
+
+function describeCameraError(error: unknown): string {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "카메라 권한이 거부되었습니다. 주소창의 카메라 아이콘에서 허용으로 바꾸거나, 파일 모드로 영상을 올려 주세요.";
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return "사용 가능한 카메라를 찾지 못했습니다. 파일 모드로 영상을 올려 주세요.";
+  }
+  return "카메라를 열지 못했습니다. HTTPS 또는 localhost에서 열었는지 확인하고, 파일 모드를 이용해 주세요.";
+}
+
+export function VideoCanvas() {
+  const mode = useSessionStore((s) => s.mode);
+  const sampleId = useSessionStore((s) => s.sampleId);
+  const setSampleId = useSessionStore((s) => s.setSampleId);
+  const file = useSessionStore((s) => s.file);
+  const setFile = useSessionStore((s) => s.setFile);
+  const videoReady = useSessionStore((s) => s.videoReady);
+  const setVideoReady = useSessionStore((s) => s.setVideoReady);
+  const roi = useSessionStore((s) => s.roi);
+  const setRoi = useSessionStore((s) => s.setRoi);
+  const resetRoi = useSessionStore((s) => s.resetRoi);
+  const setRoiPreview = useSessionStore((s) => s.setRoiPreview);
+  const markSampled = useSessionStore((s) => s.markSampled);
+  const settings = useSessionStore((s) => s.settings);
+  const mockElapsed = useSessionStore((s) => s.mockElapsed);
+  const mockPlaying = useSessionStore((s) => s.mockPlaying);
+  const playMock = useSessionStore((s) => s.playMock);
+  const pauseMock = useSessionStore((s) => s.pauseMock);
+  const resetMock = useSessionStore((s) => s.resetMock);
+  const latestCaption = useSessionStore((s) => s.latestCaption);
+  const logs = useSessionStore((s) => s.logs);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+
+  const [box, setBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
+  const [fileUrl, setFileUrl] = useState<string | null>(null);
+  const fileUrlRef = useRef<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [webcamStatus, setWebcamStatus] = useState<WebcamStatus>("idle");
+  const [webcamAttempt, setWebcamAttempt] = useState(0);
+
+  const sample = findSample(sampleId);
+  const videoSrc =
+    mode === "sample"
+      ? sample
+        ? publicAssetPath(sample.path)
+        : null
+      : mode === "file"
+        ? fileUrl
+        : null;
+  const lastLog = logs.length ? logs[logs.length - 1] : null;
+
+  // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
+  // 소스가 바뀌면 저절로 사라지므로 초기화용 effect가 필요 없다.
+  const sourceKey = `${mode}|${mode === "sample" ? sampleId : mode === "file" ? (file?.name ?? "") : ""}|${webcamAttempt}`;
+  const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
+  const message = notice && notice.key === sourceKey ? notice.text : null;
+  const showNotice = useCallback(
+    (text: string) => setNotice({ key: sourceKey, text }),
+    [sourceKey],
+  );
+
+  /** object-contain으로 그려지는 실제 영상 사각형을 계산한다(레터박스 보정). */
+  const measure = useCallback(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const cw = wrap.clientWidth;
+    const ch = wrap.clientHeight;
+    const video = videoRef.current;
+    const vw = video && video.videoWidth ? video.videoWidth : 16;
+    const vh = video && video.videoHeight ? video.videoHeight : 9;
+    const scale = Math.min(cw / vw, ch / vh);
+    const width = Math.round(vw * scale);
+    const height = Math.round(vh * scale);
+    setBox({
+      left: Math.round((cw - width) / 2),
+      top: Math.round((ch - height) / 2),
+      width,
+      height,
+    });
+  }, []);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    measure();
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [measure]);
+
+  useEffect(() => {
+    measure();
+  }, [measure, mode, videoReady]);
+
+  // 파일 선택: objectURL은 여기서 만들고, 바꿀 때·화면을 떠날 때 해제한다.
+  const applyFile = useCallback(
+    (next: File | null) => {
+      if (fileUrlRef.current) {
+        URL.revokeObjectURL(fileUrlRef.current);
+        fileUrlRef.current = null;
+      }
+      const url = next ? URL.createObjectURL(next) : null;
+      fileUrlRef.current = url;
+      setFileUrl(url);
+      setFile(next);
+      setIsPlaying(false);
+    },
+    [setFile],
+  );
+
+  useEffect(
+    () => () => {
+      if (fileUrlRef.current) {
+        URL.revokeObjectURL(fileUrlRef.current);
+        fileUrlRef.current = null;
+      }
+    },
+    [],
+  );
+
+  // 다른 모드로 넘어가면 재생 중인 영상을 멈춘다(DOM 동기화만 하고 setState는 하지 않는다).
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (mode !== "sample" && mode !== "file" && !video.paused) video.pause();
+  }, [mode]);
+
+  // 샘플·파일: 준비되면 자동 재생(무음이라 브라우저가 허용)
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !videoSrc) return;
+    void video.play().catch(() => {
+      // 자동 재생이 막히면 사용자가 재생 버튼을 누른다.
+    });
+  }, [videoSrc]);
+
+  // 웹캠: getUserMedia. HTTPS 또는 localhost에서만 동작한다.
+  useEffect(() => {
+    if (mode !== "webcam") return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+
+    const startStream = async () => {
+      if (!window.isSecureContext) {
+        setWebcamStatus("error");
+        showNotice(HELP_TEXT.webcamSecure);
+        return;
+      }
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+        setWebcamStatus("unsupported");
+        showNotice(
+          "이 브라우저는 카메라 입력(getUserMedia)을 지원하지 않습니다. 파일 모드로 영상을 올려 주세요.",
+        );
+        return;
+      }
+
+      setWebcamStatus("requesting");
+      try {
+        const media = await navigator.mediaDevices.getUserMedia({
+          video: { width: 1280, height: 720 },
+        });
+        if (cancelled) {
+          media.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        stream = media;
+        video.srcObject = media;
+        video.muted = true;
+        setWebcamStatus("live");
+        setVideoReady(true);
+        try {
+          await video.play();
+          setIsPlaying(true);
+        } catch {
+          setIsPlaying(false);
+        }
+      } catch (error: unknown) {
+        if (cancelled) return;
+        setWebcamStatus("error");
+        setVideoReady(false);
+        showNotice(describeCameraError(error));
+      }
+    };
+
+    void startStream();
+
+    return () => {
+      cancelled = true;
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      if (video.srcObject) video.srcObject = null;
+      setWebcamStatus("idle");
+      setIsPlaying(false);
+    };
+  }, [mode, webcamAttempt, setVideoReady, showNotice]);
+
+  // 5fps 프레임 샘플링: 1~2단계에서는 ROI 크롭 미리보기까지만 한다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (mode === "mock" || !video || !videoReady) return;
+
+    const sampler = startFrameSampler({
+      video,
+      getRoi: () => useSessionStore.getState().roi,
+      fps: settings.analysisFps,
+      onFrame: (frame) => {
+        const store = useSessionStore.getState();
+        store.setRoiPreview(frame.dataUrl);
+        store.markSampled();
+      },
+    });
+
+    return () => sampler.stop();
+  }, [mode, videoReady, settings.analysisFps]);
+
+  // ROI를 옮기거나 크기를 바꾸면 멈춘 화면에서도 크롭이 바로 따라오게 한다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (mode === "mock" || !video || !videoReady) return;
+    const frame = grabFrame(video, roi);
+    if (frame) {
+      setRoiPreview(frame.dataUrl);
+      markSampled();
+    }
+  }, [roi, mode, videoReady, setRoiPreview, markSampled]);
+
+  const pointToNormalized = (event: React.PointerEvent<HTMLDivElement>) => {
+    const overlay = overlayRef.current;
+    if (!overlay) return { x: 0, y: 0 };
+    const rect = overlay.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
+    return {
+      x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
+      y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
+    };
+  };
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    const handle = target.dataset.handle as CornerHandle | undefined;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const point = pointToNormalized(event);
+    const insideRoi =
+      point.x >= roi.x &&
+      point.x <= roi.x + roi.w &&
+      point.y >= roi.y &&
+      point.y <= roi.y + roi.h;
+
+    if (handle && CORNERS.includes(handle)) {
+      dragRef.current = {
+        kind: "resize",
+        handle,
+        startX: point.x,
+        startY: point.y,
+        originRoi: roi,
+      };
+    } else if (insideRoi) {
+      dragRef.current = { kind: "move", startX: point.x, startY: point.y, originRoi: roi };
+    } else {
+      dragRef.current = { kind: "new", startX: point.x, startY: point.y };
+    }
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const point = pointToNormalized(event);
+    if (drag.kind === "new") {
+      setRoi(rectFromPoints(drag.startX, drag.startY, point.x, point.y));
+    } else if (drag.kind === "move") {
+      setRoi(moveRoi(drag.originRoi, point.x - drag.startX, point.y - drag.startY));
+    } else {
+      setRoi(resizeRoi(drag.originRoi, drag.handle, point.x - drag.startX, point.y - drag.startY));
+    }
+  };
+
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const onRoiKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 0.02 : 0.01;
+    let dx = 0;
+    let dy = 0;
+    if (event.key === "ArrowLeft") dx = -step;
+    else if (event.key === "ArrowRight") dx = step;
+    else if (event.key === "ArrowUp") dy = -step;
+    else if (event.key === "ArrowDown") dy = step;
+    else return;
+
+    event.preventDefault();
+    setRoi(event.shiftKey ? resizeRoi(roi, "se", dx, dy) : moveRoi(roi, dx, dy));
+  };
+
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      void video.play().catch(() => showNotice("재생이 차단되었습니다. 재생 버튼을 다시 눌러 주세요."));
+    } else {
+      video.pause();
+    }
+  };
+
+  const restartVideo = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = 0;
+    void video.play().catch(() => {
+      // 무시: 자동 재생 차단 시 사용자가 다시 누른다
+    });
+  };
+
+  const modeLabel =
+    mode === "mock" ? "모의 세션" : mode === "sample" ? "샘플 영상" : mode === "file" ? "파일 영상" : "웹캠";
+
+  const mockButtonLabel = mockPlaying
+    ? "일시정지"
+    : mockElapsed === 0
+      ? "재생"
+      : mockElapsed >= MOCK_SESSION.durationSec
+        ? "다시 재생"
+        : "이어서 재생";
+
+  return (
+    <section className="card flex min-h-0 flex-col p-3" aria-label="영상과 ROI">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-bold text-slate-800">영상 · ROI</h2>
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+          {modeLabel}
+        </span>
+        {mode === "mock" ? (
+          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+            {APP.mockBadge}
+          </span>
+        ) : null}
+        <span className="ml-auto font-mono text-[10px] text-slate-500">ROI {describeRoi(roi)}</span>
+        <button type="button" className="btn" onClick={resetRoi}>
+          ROI 초기화
+        </button>
+      </div>
+
+      {message ? (
+        <div
+          role="alert"
+          className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-900"
+        >
+          {message}
+        </div>
+      ) : null}
+
+      <div
+        ref={wrapRef}
+        className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-slate-900"
+      >
+        <video
+          ref={videoRef}
+          className="h-full w-full object-contain"
+          playsInline
+          muted
+          preload="auto"
+          src={videoSrc ?? undefined}
+          onLoadedMetadata={() => {
+            measure();
+            setVideoReady(true);
+          }}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onError={() => {
+            if (mode === "mock") return;
+            setVideoReady(false);
+            showNotice(
+              mode === "sample"
+                ? HELP_TEXT.sampleMissing
+                : "영상을 재생할 수 없습니다. H.264 MP4인지 확인해 주세요.",
+            );
+          }}
+        />
+
+        {mode === "mock" ? (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-slate-900 to-slate-800 px-6 text-center">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
+              mock session
+            </p>
+            <p className="text-xl font-bold text-white">모의 세션 · 영상 없음</p>
+            <p className="max-w-sm text-[11px] leading-snug text-slate-300">
+              90초 모의 데이터로 화면이 움직입니다. 실제 추론은 3단계에서 붙습니다.
+            </p>
+            <div className="mt-1 h-1.5 w-56 overflow-hidden rounded-full bg-white/15">
+              <div
+                className="h-full rounded-full bg-white/70 transition-[width] duration-500"
+                style={{ width: `${(mockElapsed / MOCK_SESSION.durationSec) * 100}%` }}
+              />
+            </div>
+            <p className="font-mono text-[11px] text-slate-300">
+              {formatClock(mockElapsed)} / {formatClock(MOCK_SESSION.durationSec)}
+            </p>
+          </div>
+        ) : null}
+
+        {mode !== "mock" && !videoReady ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">
+            <p className="text-sm text-slate-300">
+              {mode === "sample"
+                ? "샘플을 고르면 바로 재생됩니다."
+                : mode === "file"
+                  ? "아래에서 영상 파일을 선택해 주세요."
+                  : webcamStatus === "requesting"
+                    ? "카메라를 여는 중입니다…"
+                    : "카메라 화면이 없습니다."}
+            </p>
+          </div>
+        ) : null}
+
+        {/* ROI 오버레이: 바깥은 어둡게, 안쪽만 밝게 남겨 "이 안만 본다"를 화면에서 보여 준다 */}
+        <div
+          ref={overlayRef}
+          className="roi-layer absolute"
+          role="presentation"
+          style={{
+            left: box.left,
+            top: box.top,
+            width: box.width,
+            height: box.height,
+            cursor: "crosshair",
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          <div
+            className="roi-box absolute"
+            role="group"
+            tabIndex={0}
+            aria-label={`냄비 영역(ROI). ${describeRoi(roi)}. 방향키로 이동, Shift+방향키로 크기 조절, 드래그로 지정.`}
+            style={{
+              left: `${roi.x * 100}%`,
+              top: `${roi.y * 100}%`,
+              width: `${roi.w * 100}%`,
+              height: `${roi.h * 100}%`,
+              cursor: "move",
+            }}
+            onKeyDown={onRoiKeyDown}
+          >
+            <span className="absolute -top-6 left-0 whitespace-nowrap rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              ROI · 이 안만 봅니다
+            </span>
+            {CORNERS.map((corner) => (
+              <span
+                key={corner}
+                data-handle={corner}
+                aria-hidden
+                className={`roi-handle absolute ${CORNER_CLASS[corner]}`}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <p className="mt-2 text-[10px] leading-snug text-slate-400">
+        장변 640px로 줄인 프레임에서 ROI만 잘라 장변 512px JPEG(quality 0.8)를 만들고,
+        우측 아래 캡션 로그 옆에 64px 미리보기로 보여 줍니다.
+      </p>
+
+      {/* 모드별 컨트롤 */}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {mode === "mock" ? (
+          <>
+            <button type="button" className="btn btn-primary" onClick={mockPlaying ? pauseMock : playMock}>
+              {mockButtonLabel}
+            </button>
+            <button type="button" className="btn" onClick={resetMock}>
+              리셋
+            </button>
+            <span className="text-[11px] text-slate-500">90초 모의 세션 · 1초마다 로그 1건</span>
+          </>
+        ) : null}
+
+        {mode === "sample" ? (
+          <>
+            <label htmlFor="sample-select" className="text-[11px] font-semibold text-slate-600">
+              샘플
+            </label>
+            <select
+              id="sample-select"
+              className="field max-w-[22rem]"
+              value={sampleId}
+              onChange={(event) => setSampleId(event.target.value)}
+            >
+              {SAMPLES.map((clip) => (
+                <option key={clip.id} value={clip.id}>
+                  {clip.label} — {clip.note}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn" onClick={togglePlay} disabled={!videoReady}>
+              {isPlaying ? "일시정지" : "재생"}
+            </button>
+            <button type="button" className="btn" onClick={restartVideo} disabled={!videoReady}>
+              처음으로
+            </button>
+          </>
+        ) : null}
+
+        {mode === "file" ? (
+          <>
+            <label className="btn cursor-pointer">
+              파일 선택
+              <input
+                type="file"
+                accept="video/*"
+                className="sr-only"
+                onChange={(event) => {
+                  const next = event.target.files?.[0] ?? null;
+                  applyFile(next);
+                }}
+              />
+            </label>
+            <span className="max-w-[16rem] truncate text-[11px] text-slate-500">
+              {file ? file.name : "선택된 파일 없음"}
+            </span>
+            <button type="button" className="btn" onClick={togglePlay} disabled={!videoReady}>
+              {isPlaying ? "일시정지" : "재생"}
+            </button>
+            <button type="button" className="btn" onClick={restartVideo} disabled={!videoReady}>
+              처음으로
+            </button>
+          </>
+        ) : null}
+
+        {mode === "webcam" ? (
+          <>
+            <span className="text-[11px] font-semibold text-slate-600">
+              {webcamStatus === "live"
+                ? "카메라 연결됨"
+                : webcamStatus === "requesting"
+                  ? "카메라 요청 중…"
+                  : webcamStatus === "unsupported"
+                    ? "이 브라우저는 카메라를 지원하지 않습니다"
+                    : "카메라 연결 실패"}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setWebcamAttempt((count) => count + 1)}
+            >
+              다시 시도
+            </button>
+            <button type="button" className="btn" onClick={togglePlay} disabled={webcamStatus !== "live"}>
+              {isPlaying ? "일시정지" : "재생"}
+            </button>
+          </>
+        ) : null}
+      </div>
+
+      {/* 지금 카메라의 문장 */}
+      <div className="mt-2 rounded-md bg-slate-50 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            지금 카메라의 문장
+          </p>
+          {mode === "mock" ? (
+            <span className="rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800">
+              모의
+            </span>
+          ) : (
+            <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">
+              캡션 연결 전(3단계)
+            </span>
+          )}
+        </div>
+        <p className="mt-0.5 text-sm text-slate-800">
+          {mode === "mock"
+            ? (latestCaption?.captionKo ?? "아직 캡션이 없습니다.")
+            : "캡션 파이프라인은 3단계에서 연결합니다. 지금은 영상과 ROI 크롭만 확인합니다."}
+        </p>
+        {mode === "mock" && latestCaption ? (
+          <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+            신뢰도 {latestCaption.confidence.toFixed(2)} · 지연{" "}
+            {lastLog ? `${formatLatency(lastLog.captionLatencyMs)} (모의)` : "—"}
+          </p>
+        ) : null}
+      </div>
+
+      <p className="mt-2 text-[10px] leading-snug text-slate-400">{HELP_TEXT.roi}</p>
+      {mode === "webcam" ? (
+        <p className="mt-1 text-[10px] leading-snug text-amber-700">{HELP_TEXT.webcamSecure}</p>
+      ) : null}
+      {mode === "sample" ? (
+        <p className="mt-1 text-[10px] leading-snug text-slate-400">
+          샘플 파일은 public/samples/ 에 파일명 규칙대로 넣습니다(11/30 촬영 예정).
+        </p>
+      ) : null}
+      {mode !== "mock" ? (
+        <p className="mt-1 text-[10px] leading-snug text-slate-400">{APP.livePendingNote}</p>
+      ) : null}
+    </section>
+  );
+}

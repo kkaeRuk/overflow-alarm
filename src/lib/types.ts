@@ -1,0 +1,84 @@
+// 이 파일의 타입은 설계서 §3.5(캡셔닝 스키마)와 §3.3(판정)를 그대로 옮긴 것이다.
+// 필드를 늘리거나 이름을 바꿀 때는 설계서와 앱이 함께 움직여야 하므로 주석을 남긴다.
+
+export type StateCode = "S0" | "S1" | "S2" | "S3";
+export type StateHint = StateCode | "UNKNOWN";
+export type Mode = "mock" | "sample" | "file" | "webcam";
+
+/** 캡션의 근거 필드. 임베딩이 버리는 정보를 여기서 메운다(설계서 §3.5). */
+export interface Evidence {
+  bubbles: {
+    size: "none" | "small" | "large";
+    density: "none" | "sparse" | "dense";
+  };
+  surface: "still" | "gentle" | "rolling" | "rising";
+  foamHeight: "none" | "low" | "mid" | "near_rim";
+  steam: "none" | "thin" | "plume";
+  smoke: {
+    present: boolean;
+    color: "none" | "white" | "gray" | "blue_gray";
+  };
+  potBottom: "normal" | "darkening" | "blackened";
+  spill: {
+    present: boolean;
+    location: "none" | "rim" | "outside";
+  };
+}
+
+/** VLM 캡셔닝 1건. t는 세션 경과 초. */
+export interface Caption {
+  t: number;
+  stateHint: StateHint;
+  evidence: Evidence;
+  captionEn: string;
+  captionKo: string;
+  confidence: number;
+}
+
+/** 판정 1건. probs는 S0~S3 확률 분포(합 1). */
+export interface Judgement {
+  t: number;
+  state: StateCode;
+  risk: number;
+  probs: Record<StateCode, number>;
+  hold: boolean;
+}
+
+/** 위험도 타임라인 한 점(초, 0~100). */
+export interface RiskPoint {
+  t: number;
+  risk: number;
+}
+
+/** 화면·내보내기에 남기는 한 줄. 캡션 + 판정 + 지연을 함께 보관한다. */
+export interface SessionLog {
+  id: string;
+  t: number;
+  state: StateCode;
+  stateHint: StateHint;
+  risk: number;
+  probs: Record<StateCode, number>;
+  confidence: number;
+  captionKo: string;
+  captionEn: string;
+  evidence: Evidence;
+  hold: boolean;
+  captionLatencyMs: number | null;
+  source: "mock" | "live";
+}
+
+/** ROI는 정규화 좌표(0~1). 해상도가 바뀌어도 그대로 쓸 수 있게 하기 위함. */
+export interface RoiRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 설정 패널에서만 바뀌는 값. 기본값은 config.ts에 있다. */
+export interface Settings {
+  caution: number;
+  danger: number;
+  analysisFps: number;
+  chartWindowSec: number;
+}
