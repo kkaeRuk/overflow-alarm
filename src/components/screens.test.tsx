@@ -96,7 +96,12 @@ describe("화면 골격", () => {
     for (const label of ["모의", "샘플", "파일", "웹캠"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
-    expect(container.textContent).toContain("모의 세션 · 영상 없음");
+    expect(container.textContent).toContain("모의 세션");
+    expect(container.textContent).toContain("모의 데이터");
+    // 모의 모드에는 검은 화면 대신 실제 끓는 물 클립이 반복 재생된다.
+    const video = container.querySelector("video");
+    expect(video?.getAttribute("src")).toContain("mock_boiling.mp4");
+    expect(video?.hasAttribute("loop")).toBe(true);
     expect(screen.getByRole("group", { name: /냄비 영역/ })).toBeTruthy();
     expect(container.textContent).toContain("ROI · 이 안만 봅니다");
     expect(container.textContent).toContain("ROI 크롭 미리보기");

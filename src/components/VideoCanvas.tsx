@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { APP, HELP_TEXT, MOCK_SESSION, SAMPLES, findSample, publicAssetPath } from "@/lib/config";
+import {
+  APP,
+  HELP_TEXT,
+  MOCK_SESSION,
+  MOCK_VIDEO,
+  SAMPLES,
+  findSample,
+  publicAssetPath,
+} from "@/lib/config";
 import { grabFrame, startFrameSampler } from "@/lib/frame";
 import {
   describeRoi,
@@ -87,16 +95,20 @@ export function VideoCanvas() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [webcamStatus, setWebcamStatus] = useState<WebcamStatus>("idle");
   const [webcamAttempt, setWebcamAttempt] = useState(0);
+  // 휴대폰에서는 후면 카메라를 기본으로 열고, 필요하면 버튼으로 전면과 바꾼다.
+  const [facing, setFacing] = useState<"environment" | "user">("environment");
 
   const sample = findSample(sampleId);
   const videoSrc =
-    mode === "sample"
-      ? sample
-        ? publicAssetPath(sample.path)
-        : null
-      : mode === "file"
-        ? fileUrl
-        : null;
+    mode === "mock"
+      ? publicAssetPath(MOCK_VIDEO.path)
+      : mode === "sample"
+        ? sample
+          ? publicAssetPath(sample.path)
+          : null
+        : mode === "file"
+          ? fileUrl
+          : null;
   const lastLog = logs.length ? logs[logs.length - 1] : null;
 
   // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
@@ -172,17 +184,40 @@ export function VideoCanvas() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (mode !== "sample" && mode !== "file" && !video.paused) video.pause();
+    if (mode !== "sample" && mode !== "file" && mode !== "mock" && !video.paused) video.pause();
   }, [mode]);
 
   // 샘플·파일: 준비되면 자동 재생(무음이라 브라우저가 허용)
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !videoSrc) return;
+    if (!video || !videoSrc || mode === "mock") return;
     void video.play().catch(() => {
       // 자동 재생이 막히면 사용자가 재생 버튼을 누른다.
     });
-  }, [videoSrc]);
+  }, [videoSrc, mode]);
+
+  // 모의 세션: 재생/일시정지 버튼에 맞춰 실제 끓는 물 영상을 함께 움직인다.
+  useEffect(() => {
+    if (mode !== "mock") return;
+    const video = videoRef.current;
+    if (!video) return;
+    if (mockPlaying) {
+      void video.play().catch(() => {
+        // 자동 재생이 막히면 아래 리셋/재생 버튼을 다시 누른다.
+      });
+    } else {
+      video.pause();
+    }
+  }, [mode, mockPlaying]);
+
+  // 리셋(0초)이면 영상도 처음으로 되돌린다.
+  useEffect(() => {
+    if (mode !== "mock") return;
+    const video = videoRef.current;
+    if (!video || mockElapsed !== 0 || mockPlaying) return;
+    video.pause();
+    video.currentTime = 0;
+  }, [mode, mockElapsed, mockPlaying]);
 
   // 웹캠: getUserMedia. HTTPS 또는 localhost에서만 동작한다.
   useEffect(() => {
@@ -209,8 +244,14 @@ export function VideoCanvas() {
 
       setWebcamStatus("requesting");
       try {
+        // ideal을 쓰는 이유: 데스크톱 웹캠처럼 facingMode를 모르는 장치에서도
+        // OverconstrainedError 없이 가장 가까운 카메라가 열린다.
         const media = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720 },
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: { ideal: facing },
+          },
         });
         if (cancelled) {
           media.getTracks().forEach((track) => track.stop());
@@ -244,12 +285,13 @@ export function VideoCanvas() {
       setWebcamStatus("idle");
       setIsPlaying(false);
     };
-  }, [mode, webcamAttempt, setVideoReady, showNotice]);
+  }, [mode, webcamAttempt, facing, setVideoReady, showNotice]);
 
   // 5fps 프레임 샘플링: 1~2단계에서는 ROI 크롭 미리보기까지만 한다.
+  // 모의 모드도 실제 영상이 재생되므로 크롭 미리보기를 같이 만든다.
   useEffect(() => {
     const video = videoRef.current;
-    if (mode === "mock" || !video || !videoReady) return;
+    if (!video || !videoReady) return;
 
     const sampler = startFrameSampler({
       video,
@@ -268,7 +310,7 @@ export function VideoCanvas() {
   // ROI를 옮기거나 크기를 바꾸면 멈춘 화면에서도 크롭이 바로 따라오게 한다.
   useEffect(() => {
     const video = videoRef.current;
-    if (mode === "mock" || !video || !videoReady) return;
+    if (!video || !videoReady) return;
     const frame = grabFrame(video, roi);
     if (frame) {
       setRoiPreview(frame.dataUrl);
@@ -414,6 +456,7 @@ export function VideoCanvas() {
           className="h-full w-full object-contain"
           playsInline
           muted
+          loop={mode === "mock"}
           preload="auto"
           src={videoSrc ?? undefined}
           onLoadedMetadata={() => {
@@ -423,47 +466,52 @@ export function VideoCanvas() {
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onError={() => {
-            if (mode === "mock") return;
             setVideoReady(false);
             showNotice(
-              mode === "sample"
-                ? HELP_TEXT.sampleMissing
-                : "영상을 재생할 수 없습니다. H.264 MP4인지 확인해 주세요.",
+              mode === "mock"
+                ? HELP_TEXT.mockVideoMissing
+                : mode === "sample"
+                  ? HELP_TEXT.sampleMissing
+                  : "영상을 재생할 수 없습니다. H.264 MP4인지 확인해 주세요.",
             );
           }}
         />
 
+        {/* 모의 세션 HUD: 영상을 가리지 않도록 아래쪽에 진행만 겹쳐 보여 준다 */}
         {mode === "mock" ? (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-slate-900 to-slate-800 px-6 text-center">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-400">
-              mock session
-            </p>
-            <p className="text-xl font-bold text-white">모의 세션 · 영상 없음</p>
-            <p className="max-w-sm text-[11px] leading-snug text-slate-300">
-              90초 모의 데이터로 화면이 움직입니다. 실제 추론은 3단계에서 붙습니다.
-            </p>
-            <div className="mt-1 h-1.5 w-56 overflow-hidden rounded-full bg-white/15">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-slate-950/85 via-slate-950/35 to-transparent px-3 pb-1.5 pt-8">
+            <span className="rounded bg-amber-400/95 px-1.5 py-0.5 text-[10px] font-bold text-amber-950">
+              모의 세션
+            </span>
+            <span className="hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white sm:inline">
+              {MOCK_VIDEO.label}
+            </span>
+            <div className="ml-auto h-1.5 w-32 overflow-hidden rounded-full bg-white/25">
               <div
-                className="h-full rounded-full bg-white/70 transition-[width] duration-500"
-                style={{ width: `${(mockElapsed / MOCK_SESSION.durationSec) * 100}%` }}
+                className="h-full rounded-full bg-white/85 transition-[width] duration-500"
+                style={{
+                  width: `${Math.min(100, (mockElapsed / MOCK_SESSION.durationSec) * 100)}%`,
+                }}
               />
             </div>
-            <p className="font-mono text-[11px] text-slate-300">
+            <span className="font-mono text-[11px] font-semibold text-white">
               {formatClock(mockElapsed)} / {formatClock(MOCK_SESSION.durationSec)}
-            </p>
+            </span>
           </div>
         ) : null}
 
-        {mode !== "mock" && !videoReady ? (
+        {!videoReady ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">
             <p className="text-sm text-slate-300">
-              {mode === "sample"
-                ? "샘플을 고르면 바로 재생됩니다."
-                : mode === "file"
-                  ? "아래에서 영상 파일을 선택해 주세요."
-                  : webcamStatus === "requesting"
-                    ? "카메라를 여는 중입니다…"
-                    : "카메라 화면이 없습니다."}
+              {mode === "mock"
+                ? "모의 영상을 불러오는 중입니다…"
+                : mode === "sample"
+                  ? "샘플을 고르면 바로 재생됩니다."
+                  : mode === "file"
+                    ? "아래에서 영상 파일을 선택해 주세요."
+                    : webcamStatus === "requesting"
+                      ? "카메라를 여는 중입니다…"
+                      : "카메라 화면이 없습니다."}
             </p>
           </div>
         ) : null}
@@ -596,6 +644,18 @@ export function VideoCanvas() {
                     ? "이 브라우저는 카메라를 지원하지 않습니다"
                     : "카메라 연결 실패"}
             </span>
+            <span className="text-[11px] font-semibold text-slate-600">
+              {facing === "environment" ? "후면 카메라" : "전면 카메라"}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setFacing((prev) => (prev === "environment" ? "user" : "environment"))}
+              disabled={webcamStatus === "requesting"}
+              aria-label="후면/전면 카메라 전환"
+            >
+              후면/전면 전환
+            </button>
             <button
               type="button"
               className="btn"
@@ -645,7 +705,20 @@ export function VideoCanvas() {
       ) : null}
       {mode === "sample" ? (
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
-          샘플 파일은 public/samples/ 에 파일명 규칙대로 넣습니다(11/30 촬영 예정).
+          지금 들어 있는 02·03 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+        </p>
+      ) : null}
+      {mode === "mock" ? (
+        <p className="mt-1 text-[10px] leading-snug text-slate-400">
+          {HELP_TEXT.mockVideoNote}{" "}
+          <a
+            className="underline decoration-dotted"
+            href={MOCK_VIDEO.sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {MOCK_VIDEO.credit}
+          </a>
         </p>
       ) : null}
       {mode !== "mock" ? (

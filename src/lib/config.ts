@@ -151,6 +151,18 @@ export interface SampleClip {
   expectedState: StateCode;
 }
 
+/**
+ * 모의 모드에서 재생하는 실제 끓는 물 클립.
+ * 직접 촬영본(11/30 예정)이 준비되기 전까지 쓰는 무료 스톡 영상이며,
+ * 90초 모의 세션 동안 반복 재생된다. 값은 모의 데이터이고 영상만 실제다.
+ */
+export const MOCK_VIDEO = {
+  path: "/samples/mock_boiling.mp4",
+  label: "실제 끓는 물 클립(13초 반복)",
+  credit: "영상: Pexels 무료 클립(Pexels License)",
+  sourceUrl: "https://www.pexels.com/video/20711894/",
+} as const;
+
 /** 촬영 클립 파일명 규칙(설계서 §6.2). 파일은 11/30 촬영 후 public/samples/에 넣는다. */
 export const SAMPLES: SampleClip[] = [
   {
@@ -171,14 +183,14 @@ export const SAMPLES: SampleClip[] = [
     id: "02_rolling",
     label: "02_rolling · 팔팔 끓음",
     path: "/samples/02_rolling.mp4",
-    note: "강불(20초)",
+    note: "무료 스톡 클립(13초)",
     expectedState: "S2",
   },
   {
     id: "03_overflow",
     label: "03_overflow · 넘침 직전",
     path: "/samples/03_overflow.mp4",
-    note: "발표 본편(40초, 4단계 포함)",
+    note: "무료 스톡 클립(13초, 촬영본 전 임시)",
     expectedState: "S3",
   },
   {
@@ -249,4 +261,8 @@ export const HELP_TEXT = {
     "웹캠은 HTTPS 또는 localhost에서만 동작합니다. 주소가 http://로 시작하면 브라우저가 카메라를 막습니다.",
   sampleMissing:
     "샘플 영상 파일이 아직 없습니다. public/samples/ 폴더에 파일명 규칙대로 mp4를 넣으면 재생됩니다.",
+  mockVideoMissing:
+    "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
+  mockVideoNote:
+    "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립을 반복 재생합니다. 화면의 위험도·캡션은 모의 데이터입니다.",
 } as const;
