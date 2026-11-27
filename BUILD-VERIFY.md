@@ -48,3 +48,18 @@
 - [ ] 설정에서 기준선을 바꾸면 차트의 점선과 라벨이 함께 움직인다
 - [ ] 브라우저 확대 200%에서 레이아웃이 깨지지 않는다
 - [ ] (영상 준비 후) `샘플`에서 `03_overflow`가 재생되고 크롭 미리보기가 갱신된다
+
+## 2026-11-28 갱신 — 모의 영상·후면 카메라 반영 후 재검증
+
+| 항목 | 결과 |
+|---|---|
+| `npm run lint` | **통과, 0 problems** |
+| `npm test` (`vitest run`) | **29 tests passed / 4 files** (화면 골격 테스트는 이제 모의 모드의 `<video src=/samples/mock_boiling.mp4 loop>`를 확인한다) |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공** (Next.js 16.4.6, Node v24.22.3) |
+| 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/) | 모의 모드에서 실제 끓는 물 클립이 재생되고 ROI 박스·64px 크롭 미리보기·모의 데이터 배지가 함께 동작. 01:21에 S3(넘침 위험, 위험도 96) 도달. 샘플 03_overflow 재생·종료 후 마지막 프레임 유지 확인 |
+
+확인하면서 고친 것:
+- 정적 HTML의 `<video>`가 하이드레이션보다 먼저 메타데이터를 읽으면 `onLoadedMetadata`가 불리지 않아 "불러오는 중"에 머물렀다 → `videoSrc` 변경 시 `readyState >= 1`이면 준비 상태로 맞춘다.
+- 원본 스톡 클립의 마지막 프레임이 검은색이라 12.4초로 잘라 재인코딩했고, 재생이 끝나면 `duration - 0.1초`로 되감아 마지막 화면(끓는 냄비)을 남긴다.
+
+남은 것: 실제 촬영 클립(11/30 예정) 교체, 모바일 실기기에서 후면 카메라 기본 선택 확인.
