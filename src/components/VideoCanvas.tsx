@@ -476,6 +476,15 @@ export function VideoCanvas() {
           }}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
+          onEnded={(event) => {
+            // 끝 지점에 그대로 두면 브라우저가 검은 화면을 그리는 경우가 있다.
+            // 마지막 프레임을 보여 주도록 아주 조금 되감아 멈춘다(모의 모드는 loop라 해당 없음).
+            const video = event.currentTarget;
+            if (mode === "mock") return;
+            if (Number.isFinite(video.duration) && video.duration > 0.3) {
+              video.currentTime = Math.max(0, video.duration - 0.1);
+            }
+          }}
           onError={() => {
             setVideoReady(false);
             showNotice(
