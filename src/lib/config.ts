@@ -158,7 +158,7 @@ export interface SampleClip {
  */
 export const MOCK_VIDEO = {
   path: "/samples/mock_boiling.mp4",
-  label: "실제 끓는 물 클립(13초 반복)",
+  label: "실제 끓는 물 클립(12초 반복)",
   credit: "영상: Pexels 무료 클립(Pexels License)",
   sourceUrl: "https://www.pexels.com/video/20711894/",
 } as const;
@@ -183,14 +183,14 @@ export const SAMPLES: SampleClip[] = [
     id: "02_rolling",
     label: "02_rolling · 팔팔 끓음",
     path: "/samples/02_rolling.mp4",
-    note: "무료 스톡 클립(13초)",
+    note: "무료 스톡 클립(12초)",
     expectedState: "S2",
   },
   {
     id: "03_overflow",
     label: "03_overflow · 넘침 직전",
     path: "/samples/03_overflow.mp4",
-    note: "무료 스톡 클립(13초, 촬영본 전 임시)",
+    note: "무료 스톡 클립(12초, 촬영본 전 임시)",
     expectedState: "S3",
   },
   {
