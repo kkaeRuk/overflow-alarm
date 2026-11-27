@@ -187,6 +187,17 @@ export function VideoCanvas() {
     if (mode !== "sample" && mode !== "file" && mode !== "mock" && !video.paused) video.pause();
   }, [mode]);
 
+  // 정적 HTML이 먼저 그려지고 하이드레이션이 늦게 끝나면, 그 사이에 이미 끝난
+  // loadedmetadata 이벤트를 놓친다. readyState로 한 번 더 확인해 준비 상태를 맞춘다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !videoSrc) return;
+    if (video.readyState >= 1) {
+      setVideoReady(true);
+      measure();
+    }
+  }, [videoSrc, measure, setVideoReady]);
+
   // 샘플·파일: 준비되면 자동 재생(무음이라 브라우저가 허용)
   useEffect(() => {
     const video = videoRef.current;
