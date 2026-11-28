@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import Home from "@/app/page";
+import { AlertBanner } from "@/components/AlertBanner";
 import { CaptionLog } from "@/components/CaptionLog";
 import { RiskChart } from "@/components/RiskChart";
 import { StateBadge } from "@/components/StateBadge";
@@ -25,6 +26,7 @@ function resetStore() {
     latestCaption: null,
     mockElapsed: 0,
     mockPlaying: false,
+    sampleElapsed: 0,
   });
 }
 
@@ -48,14 +50,46 @@ describe("상태 배지", () => {
     expect(screen.getAllByText("넘침 위험").length).toBeGreaterThan(0);
     expect(screen.getByText(/불 줄이기/)).toBeTruthy();
     expect(screen.getByText("판정 보류 없음")).toBeTruthy();
-    // 아이콘: 4단계 레일 + 큰 배지 아이콘
-    expect(container.querySelectorAll("svg").length).toBeGreaterThanOrEqual(5);
+    // 아이콘: 5단계 레일 + 큰 배지 아이콘
+    expect(container.querySelectorAll("svg").length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("100초에는 새 단계 '탄화 위험'과 '불 끄고 환기'를 보여 준다", () => {
+    runMockTo(101);
+    render(<StateBadge />);
+
+    expect(screen.getAllByText("탄화 위험").length).toBeGreaterThan(0);
+    expect(screen.getByText(/불 끄고 환기/)).toBeTruthy();
   });
 
   it("모의 데이터라는 표기를 숨기지 않는다", () => {
     runMockTo(5);
     render(<StateBadge />);
     expect(screen.getByText("모의 데이터")).toBeTruthy();
+  });
+});
+
+describe("경고 알림", () => {
+  it("탄화 위험에서는 수분 증발·눌어붙음 경고를 띄운다", () => {
+    runMockTo(101);
+    render(<AlertBanner />);
+
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText("수분 증발 · 바닥 눌어붙음/탄화 위험")).toBeTruthy();
+    expect(screen.getByText(/불을 끄고 창문을 열어/)).toBeTruthy();
+    expect(screen.getByText("모의 알림")).toBeTruthy();
+  });
+
+  it("넘침 위험에서는 불을 줄이라는 경고를 띄운다", () => {
+    runMockTo(75);
+    render(<AlertBanner />);
+    expect(screen.getByText("거품이 테두리까지 찼습니다")).toBeTruthy();
+  });
+
+  it("안전 구간에서는 아무것도 띄우지 않는다", () => {
+    runMockTo(5);
+    const { container } = render(<AlertBanner />);
+    expect(container.querySelector("[role='alert']")).toBeNull();
   });
 });
 
@@ -68,6 +102,16 @@ describe("캡션 로그", () => {
     expect(screen.getAllByText(/물 표면이 잔잔/).length).toBeGreaterThan(0);
     // 모의 지연(1.2~2.4초)이 초 단위로 표시된다
     expect(container.textContent).toMatch(/\d\.\ds/);
+  });
+
+  it("04_scorched 샘플을 재생하면 탄화 문장이 로그에 쌓인다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().setSampleId("04_scorched");
+    useSessionStore.getState().recordSampleTick(14);
+
+    const { container } = render(<CaptionLog />);
+    expect(container.textContent).toContain("탄화");
+    expect(container.textContent).toContain("최근 1건");
   });
 });
 

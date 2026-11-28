@@ -11,9 +11,11 @@ import {
   DEFAULT_SETTINGS,
   MOCK_SESSION,
   SETTINGS_BOUNDS,
+  findSample,
 } from "@/lib/config";
 import { buildMockFrame } from "@/lib/mockSession";
 import { normalizeRoi } from "@/lib/roi";
+import { buildSampleFrame, sampleDuration } from "@/lib/sampleSession";
 import type {
   Caption,
   Judgement,
@@ -50,6 +52,9 @@ interface SessionState {
   mockElapsed: number;
   mockPlaying: boolean;
 
+  /** 샘플 재생 위치(초). 샘플 모드의 모의 판정을 1초 간격으로 밀어 넣는 데 쓴다. */
+  sampleElapsed: number;
+
   setMode: (mode: Mode) => void;
   setSampleId: (id: string) => void;
   setFile: (file: File | null) => void;
@@ -68,6 +73,10 @@ interface SessionState {
   pauseMock: () => void;
   resetMock: () => void;
   recordMockTick: () => void;
+
+  /** 영상의 현재 재생 위치(초)로 샘플 모의 판정을 한 줄 쌓는다. 같은 초는 한 번만. */
+  recordSampleTick: (videoSeconds: number) => void;
+  resetSample: () => void;
 
   pushLiveLog: (log: SessionLog, judgement: Judgement, caption: Caption) => void;
 }
@@ -102,16 +111,37 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   mockElapsed: 0,
   mockPlaying: false,
 
-  setMode: (mode) =>
-    set((state) => ({
-      mode,
-      videoReady: mode === state.mode ? state.videoReady : false,
-      roiPreview: mode === state.mode ? state.roiPreview : null,
-      // 모의 세션은 모의 모드에서만 흐른다.
-      mockPlaying: mode === "mock" ? state.mockPlaying : false,
-    })),
+  sampleElapsed: 0,
 
-  setSampleId: (id) => set({ sampleId: id, videoReady: false, roiPreview: null }),
+  setMode: (mode) =>
+    set((state) => {
+      if (mode === state.mode) return state;
+      return {
+        mode,
+        videoReady: false,
+        roiPreview: null,
+        // 모의 세션은 모의 모드에서만 흐른다.
+        mockPlaying: mode === "mock" ? state.mockPlaying : false,
+        // 입력이 바뀌면 이전 소스의 로그·차트는 섞이지 않도록 비운다.
+        logs: [],
+        riskSeries: [],
+        latest: null,
+        latestCaption: null,
+        sampleElapsed: 0,
+      };
+    }),
+
+  setSampleId: (id) =>
+    set({
+      sampleId: id,
+      videoReady: false,
+      roiPreview: null,
+      sampleElapsed: 0,
+      logs: [],
+      riskSeries: [],
+      latest: null,
+      latestCaption: null,
+    }),
 
   setFile: (file) => set({ file, videoReady: false, roiPreview: null }),
 
@@ -216,6 +246,40 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         latest: frame.judgement,
         latestCaption: frame.caption,
       };
+    }),
+
+  recordSampleTick: (videoSeconds) =>
+    set((state) => {
+      if (state.mode !== "sample") return state;
+      const clip = findSample(state.sampleId);
+      if (!clip?.timeline) return state;
+      const t = Math.floor(videoSeconds);
+      if (t < 0 || t >= sampleDuration(clip)) return state;
+
+      const frame = buildSampleFrame(clip, t);
+      if (!frame) return state;
+
+      // 영상 시간이 같은 초에 여러 번 들어올 수 있다. 같은 초는 한 번만 남긴다.
+      const last = state.logs.length ? state.logs[state.logs.length - 1] : null;
+      if (last && last.id === frame.log.id) return state;
+
+      return {
+        sampleElapsed: t + 1,
+        logs: appendLog(state, frame.log),
+        riskSeries: appendRiskPoint(state, frame.point),
+        latest: frame.judgement,
+        latestCaption: frame.caption,
+      };
+    }),
+
+  resetSample: () =>
+    set({
+      sampleElapsed: 0,
+      logs: [],
+      riskSeries: [],
+      latest: null,
+      latestCaption: null,
+      roiPreview: null,
     }),
 
   pushLiveLog: (log, judgement, caption) =>

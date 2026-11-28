@@ -1,13 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   APP,
   HELP_TEXT,
   MOCK_SESSION,
   MOCK_VIDEO,
+  PORTRAIT_QUERY,
   SAMPLES,
+  WEBCAM_CONSTRAINTS,
   findSample,
   publicAssetPath,
 } from "@/lib/config";
@@ -50,6 +52,28 @@ const CORNER_CLASS: Record<CornerHandle, string> = {
 const CORNERS: CornerHandle[] = ["nw", "ne", "sw", "se"];
 
 type WebcamStatus = "idle" | "requesting" | "live" | "error" | "unsupported";
+
+/**
+ * 미디어쿼리 구독. 폰을 가로/세로로 돌리면 화면이 저절로 따라온다.
+ * (effect 안 setState로 초기값을 chasing하지 않도록 useSyncExternalStore를 쓴다)
+ */
+function useMediaQuery(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+        return () => {};
+      }
+      const mql = window.matchMedia(query);
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    },
+    () =>
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia(query).matches
+        : false,
+    () => false,
+  );
+}
 
 function describeCameraError(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
@@ -97,6 +121,9 @@ export function VideoCanvas() {
   const [webcamAttempt, setWebcamAttempt] = useState(0);
   // 휴대폰에서는 후면 카메라를 기본으로 열고, 필요하면 버튼으로 전면과 바꾼다.
   const [facing, setFacing] = useState<"environment" | "user">("environment");
+  // 세로 화면에서만 뜨는 "가로로 돌려 주세요" 안내. 한 번 닫으면 다시 띄우지 않는다.
+  const portrait = useMediaQuery(PORTRAIT_QUERY);
+  const [turnHintClosed, setTurnHintClosed] = useState(false);
 
   const sample = findSample(sampleId);
   const videoSrc =
@@ -110,6 +137,11 @@ export function VideoCanvas() {
           ? fileUrl
           : null;
   const lastLog = logs.length ? logs[logs.length - 1] : null;
+
+  // 모의 판정이 흐르는 경우: 모의 모드 전체, 그리고 타임라인이 있는 샘플 클립.
+  const sampleSimulated = mode === "sample" && Boolean(sample?.timeline);
+  const simulated = mode === "mock" || sampleSimulated;
+  const showTurnHint = mode === "webcam" && portrait && !turnHintClosed;
 
   // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
   // 소스가 바뀌면 저절로 사라지므로 초기화용 effect가 필요 없다.
@@ -257,10 +289,12 @@ export function VideoCanvas() {
       try {
         // ideal을 쓰는 이유: 데스크톱 웹캠처럼 facingMode를 모르는 장치에서도
         // OverconstrainedError 없이 가장 가까운 카메라가 열린다.
+        // aspectRatio 16:9를 함께 요청해 세로로 든 폰에서도 가로 프레임을 먼저 받는다.
         const media = await navigator.mediaDevices.getUserMedia({
           video: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: WEBCAM_CONSTRAINTS.width,
+            height: WEBCAM_CONSTRAINTS.height,
+            aspectRatio: WEBCAM_CONSTRAINTS.aspectRatio,
             facingMode: { ideal: facing },
           },
         });
@@ -317,6 +351,18 @@ export function VideoCanvas() {
 
     return () => sampler.stop();
   }, [mode, videoReady, settings.analysisFps]);
+
+  // 샘플 모드: 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
+  // 타임라인이 있는 클립(04_scorched)에서만 값이 생기고, 나머지는 재생만 한다.
+  useEffect(() => {
+    if (mode !== "sample" || !videoReady) return;
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.paused) return;
+      useSessionStore.getState().recordSampleTick(video.currentTime);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [mode, videoReady]);
 
   // ROI를 옮기거나 크기를 바꾸면 멈춘 화면에서도 크롭이 바로 따라오게 한다.
   useEffect(() => {
@@ -414,6 +460,8 @@ export function VideoCanvas() {
   const restartVideo = () => {
     const video = videoRef.current;
     if (!video) return;
+    // 샘플을 처음부터 다시 보면 모의 판정도 0초부터 다시 쌓는다.
+    if (mode === "sample") useSessionStore.getState().resetSample();
     video.currentTime = 0;
     void video.play().catch(() => {
       // 무시: 자동 재생 차단 시 사용자가 다시 누른다
@@ -496,6 +544,24 @@ export function VideoCanvas() {
             );
           }}
         />
+
+        {/* 세로 화면 웹캠 안내: 영상을 크게 가리지 않도록 위쪽에 얇게 띄우고, 닫거나 돌리면 사라진다 */}
+        {showTurnHint ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2">
+            <div className="pointer-events-auto flex max-w-[92%] items-center gap-2 rounded-full bg-slate-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-sm backdrop-blur-sm">
+              <span aria-hidden>📱</span>
+              <span className="leading-tight">가로로 돌리면 더 편하게 볼 수 있어요</span>
+              <button
+                type="button"
+                className="ml-0.5 rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-bold leading-none"
+                onClick={() => setTurnHintClosed(true)}
+                aria-label="가로 전환 안내 닫기"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* 모의 세션 HUD: 영상을 가리지 않도록 아래쪽에 진행만 겹쳐 보여 준다 */}
         {mode === "mock" ? (
@@ -696,7 +762,7 @@ export function VideoCanvas() {
           <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
             지금 카메라의 문장
           </p>
-          {mode === "mock" ? (
+          {simulated ? (
             <span className="rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800">
               모의
             </span>
@@ -707,11 +773,11 @@ export function VideoCanvas() {
           )}
         </div>
         <p className="mt-0.5 text-sm text-slate-800">
-          {mode === "mock"
+          {simulated
             ? (latestCaption?.captionKo ?? "아직 캡션이 없습니다.")
             : "캡션 파이프라인은 3단계에서 연결합니다. 지금은 영상과 ROI 크롭만 확인합니다."}
         </p>
-        {mode === "mock" && latestCaption ? (
+        {simulated && latestCaption ? (
           <p className="mt-0.5 font-mono text-[10px] text-slate-400">
             신뢰도 {latestCaption.confidence.toFixed(2)} · 지연{" "}
             {lastLog ? `${formatLatency(lastLog.captionLatencyMs)} (모의)` : "—"}
@@ -725,7 +791,21 @@ export function VideoCanvas() {
       ) : null}
       {mode === "sample" ? (
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
-          지금 들어 있는 02·03 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+          {sampleSimulated ? `${HELP_TEXT.sampleSimulated} ` : ""}
+          지금 들어 있는 02·03·04 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+          {sample?.credit ? (
+            <>
+              {" "}
+              <a
+                className="underline decoration-dotted"
+                href={sample.sourceUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {sample.credit}
+              </a>
+            </>
+          ) : null}
         </p>
       ) : null}
       {mode === "mock" ? (

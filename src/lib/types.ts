@@ -1,7 +1,9 @@
 // 이 파일의 타입은 설계서 §3.5(캡셔닝 스키마)와 §3.3(판정)를 그대로 옮긴 것이다.
 // 필드를 늘리거나 이름을 바꿀 때는 설계서와 앱이 함께 움직여야 하므로 주석을 남긴다.
 
-export type StateCode = "S0" | "S1" | "S2" | "S3";
+// S4는 2026-11-28 사용자 요청으로 추가한 '물이 졸아 냄비가 타는(건조·탄화·연기)' 단계다.
+// 단계가 늘어나면 STATES·PROTOTYPES·PROBS 등 Record<StateCode, …>를 모두 함께 고쳐야 한다.
+export type StateCode = "S0" | "S1" | "S2" | "S3" | "S4";
 export type StateHint = StateCode | "UNKNOWN";
 export type Mode = "mock" | "sample" | "file" | "webcam";
 
@@ -35,7 +37,7 @@ export interface Caption {
   confidence: number;
 }
 
-/** 판정 1건. probs는 S0~S3 확률 분포(합 1). */
+/** 판정 1건. probs는 S0~S4 확률 분포(합 1). */
 export interface Judgement {
   t: number;
   state: StateCode;

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 
+import { AlertBanner } from "@/components/AlertBanner";
 import { CaptionLog } from "@/components/CaptionLog";
 import { RiskChart } from "@/components/RiskChart";
 import { SettingsPanel } from "@/components/SettingsPanel";
@@ -26,6 +27,7 @@ export default function Home() {
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">
       <TopBar />
+      <AlertBanner />
 
       <main className="grid flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-[3fr_2fr] lg:items-start">
         <div className="flex min-w-0 flex-col gap-3">

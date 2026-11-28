@@ -100,8 +100,8 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
         </div>
       </div>
 
-      {/* 4단계 판정을 한 줄로: 단계마다 사용자가 할 행동이 다르다는 것을 화면에서 보여 준다 */}
-      <ol className="mt-3 grid grid-cols-4 gap-1.5">
+      {/* 5단계 판정을 한 줄로: 단계마다 사용자가 할 행동이 다르다는 것을 화면에서 보여 준다 */}
+      <ol className="mt-3 grid grid-cols-5 gap-1">
         {STATE_ORDER.map((code) => {
           const s = STATES[code];
           const active = latest.state === code;
@@ -109,11 +109,11 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             <li
               key={code}
               aria-current={active ? "true" : undefined}
-              className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-semibold ${
+              className={`flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[10px] font-semibold ${
                 active ? s.chipClass : "bg-slate-50 text-slate-400 ring-1 ring-slate-200"
               }`}
             >
-              <StateIcon name={s.icon} className="h-4 w-4 shrink-0" />
+              <StateIcon name={s.icon} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{s.labelKo}</span>
             </li>
           );

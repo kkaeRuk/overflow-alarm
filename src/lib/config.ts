@@ -1,7 +1,7 @@
 // 모든 임계값·프로토타입 문장·샘플 목록·ROI 기본값은 이 파일에서만 온다.
 // 컴포넌트에 숫자를 직접 쓰지 않는다(설계서 §4.2 규칙 6).
 
-import type { RoiRect, Settings, StateCode } from "./types";
+import type { Evidence, RoiRect, Settings, StateCode } from "./types";
 
 export const APP = {
   title: "끓어 넘침 알리미",
@@ -49,7 +49,7 @@ export interface StateMeta {
   labelKo: string;
   actionKo: string;
   /** 색 + 아이콘 + 텍스트 3중 표기에서 아이콘 이름(색만으로 구분하지 않기 위함) */
-  icon: "check" | "ripple" | "waves" | "alert";
+  icon: "check" | "ripple" | "waves" | "alert" | "smoke";
   chipClass: string;
   dotClass: string;
   barColor: string;
@@ -92,9 +92,32 @@ export const STATES: Record<StateCode, StateMeta> = {
     dotClass: "bg-red-600",
     barColor: "#dc2626",
   },
+  // 물이 다 졸아 냄비 바닥이 드러나고 눌어붙다가 검게 타는 단계.
+  // 넘침(S3)과 원인이 다르므로 색도 아이콘도 다르게 준다(숯빛 + 연기 아이콘).
+  S4: {
+    code: "S4",
+    labelKo: "탄화 위험",
+    actionKo: "불 끄고 환기",
+    icon: "smoke",
+    chipClass: "bg-stone-800 text-stone-50 ring-1 ring-stone-900",
+    dotClass: "bg-stone-900",
+    barColor: "#44403c",
+  },
 };
 
-export const STATE_ORDER: StateCode[] = ["S0", "S1", "S2", "S3"];
+export const STATE_ORDER: StateCode[] = ["S0", "S1", "S2", "S3", "S4"];
+
+/** 단계별 화면 경고 문구. 기준선 설정과 무관하게 '지금 할 일'을 한 줄로 알린다. */
+export const STATE_ALERTS: Partial<Record<StateCode, { title: string; detail: string }>> = {
+  S3: {
+    title: "거품이 테두리까지 찼습니다",
+    detail: "넘치기 전에 불을 줄이거나 냄비를 옮겨 주세요.",
+  },
+  S4: {
+    title: "수분 증발 · 바닥 눌어붙음/탄화 위험",
+    detail: "물이 거의 다 졸았습니다. 지금 불을 끄고 창문을 열어 환기해 주세요.",
+  },
+};
 
 /** 4개 상태 + 연기 플래그의 기준 문장(설계서 §3.5). 문장만 고쳐 다른 요리로 확장한다. */
 export const PROTOTYPES: Array<{
@@ -128,10 +151,16 @@ export const PROTOTYPES: Array<{
     ko: "거품이 테두리까지 차올라 넘칠 듯하고 액면이 부풀어 있다. 테두리에 물기가 번지거나 흘러내린다.",
   },
   {
+    key: "S4",
+    labelKo: "탄화 위험",
+    en: "Little or no water is left, the bottom of the pot is exposed and dark, and gray or black smoke rises from the sticking residue.",
+    ko: "물이 거의 남아 있지 않고 냄비 바닥이 드러나 검게 변했으며, 눌어붙은 자리에서 회색·검은 연기가 올라온다.",
+  },
+  {
     key: "SMOKE",
-    labelKo: "연기·탄화(별도 플래그)",
-    en: "Gray or blue-gray smoke rises apart from the bubbles, and the bottom of the pot looks dark or blackened.",
-    ko: "기포와 무관하게 회색 연기가 피어오르고 냄비 바닥이 검게 변해 있다.",
+    labelKo: "연기(단계 위 승격 플래그)",
+    en: "Smoke appears while the pot is still boiling; any smoke raises the judgement to S4 even when the surface still looks calm.",
+    ko: "아직 끓는 중이라도 연기가 보이면 표면이 잔잔해 보여도 판정을 S4로 올린다.",
   },
 ];
 
@@ -149,6 +178,29 @@ export interface SampleClip {
   path: string;
   note: string;
   expectedState: StateCode;
+  /** 영상 길이(초). 없으면 모의 판정을 돌리지 않는다. */
+  durationSec?: number;
+  /**
+   * 샘플 모드에서도 모의 캡션·위험 점수를 흘려 보내기 위한 구간표.
+   * 실제 추론 결과가 아니라, 04_scorched처럼 '단계가 바뀌는 과정'을 화면에서
+   * 보여 주기 위한 모의 타임라인이다. 3단계에서 실 추론이 붙으면 이 표를 대신 쓴다.
+   */
+  timeline?: SampleSegment[];
+  credit?: string;
+  sourceUrl?: string;
+}
+
+/** 샘플 타임라인의 한 구간. 문장·근거를 구간별로 덮어쓸 수 있다. */
+export interface SampleSegment {
+  from: number;
+  to: number;
+  state: StateCode;
+  /** 이 구간의 모의 위험도 중심값(0~100). 없으면 MOCK_RISK_CENTER를 쓴다. */
+  risk?: number;
+  captionKo?: string;
+  captionEn?: string;
+  /** 구간에서 실제로 보이는 근거를 따로 적고 싶을 때. 없으면 상태 기본값을 쓴다. */
+  evidence?: Evidence;
 }
 
 /**
@@ -183,7 +235,7 @@ export const SAMPLES: SampleClip[] = [
     id: "02_rolling",
     label: "02_rolling · 팔팔 끓음",
     path: "/samples/02_rolling.mp4",
-    note: "무료 스톡 클립(12초)",
+    note: "무료 스톡 클립(13초)",
     expectedState: "S2",
   },
   {
@@ -192,6 +244,62 @@ export const SAMPLES: SampleClip[] = [
     path: "/samples/03_overflow.mp4",
     note: "무료 스톡 클립(12초, 촬영본 전 임시)",
     expectedState: "S3",
+  },
+  {
+    id: "04_scorched",
+    label: "04_scorched · 물 증발·냄비 탐",
+    path: "/samples/04_scorched.mp4",
+    note: "졸아 눌어붙고 연기 나는 클립(16초, 스톡 3컷 편집)",
+    expectedState: "S4",
+    durationSec: 16,
+    credit: "영상: Pexels 무료 클립 3컷 편집(Pexels License)",
+    sourceUrl: "https://www.pexels.com/video/39336844/",
+    // 끓음 → 물이 줄어듦 → 눌어붙음·연기 → 탄화. 위험도는 62 → 98로 올라간다.
+    timeline: [
+      {
+        from: 0,
+        to: 6,
+        state: "S2",
+        risk: 62,
+        captionKo: "물이 팔팔 끓으며 수증기가 크게 올라온다.",
+        captionEn: "The water is at a rolling boil and heavy steam rises from the pot.",
+      },
+      {
+        from: 6,
+        to: 9,
+        state: "S2",
+        risk: 78,
+        captionKo: "거품이 잦아들고 액면이 눈에 띄게 줄어 바닥이 드러나기 시작한다.",
+        captionEn: "The foam is settling and the water level has dropped visibly, exposing the bottom.",
+      },
+      {
+        from: 9,
+        to: 13,
+        state: "S4",
+        risk: 89,
+        captionKo:
+          "물기가 거의 말라 바닥이 드러나고, 눌어붙은 자리에서 회색 연기가 피어오른다.",
+        captionEn:
+          "Almost all the water has boiled off, the bottom is exposed, and gray smoke rises from the sticking residue.",
+        evidence: {
+          bubbles: { size: "none", density: "none" },
+          surface: "still",
+          foamHeight: "none",
+          steam: "thin",
+          smoke: { present: true, color: "gray" },
+          potBottom: "darkening",
+          spill: { present: false, location: "none" },
+        },
+      },
+      {
+        from: 13,
+        to: 16,
+        state: "S4",
+        risk: 98,
+        captionKo: "냄비 바닥이 새까맣게 탄화되어 검은 연기가 계속 올라온다.",
+        captionEn: "The bottom of the pot is charred black and dark smoke keeps rising.",
+      },
+    ],
   },
   {
     id: "90_false_hand",
@@ -209,34 +317,39 @@ export const SAMPLES: SampleClip[] = [
   },
 ];
 
-export const DEFAULT_SAMPLE_ID = "03_overflow";
+/** 샘플 모드를 열면 가장 먼저 보이는 클립. 지금은 이번에 추가한 탄화 시나리오. */
+export const DEFAULT_SAMPLE_ID = "04_scorched";
 
 export function findSample(id: string): SampleClip | undefined {
   return SAMPLES.find((s) => s.id === id);
 }
 
-/** 모의 세션 구간(설계서 §4.3). 0~25 S0 → 25~45 S1 → 45~70 S2 → 70~85 S3 → 85~90 S2 */
+/** 모의 세션 구간(설계서 §4.3 + 11/28 탄화 단계 추가).
+ *  0~25 S0 → 25~45 S1 → 45~70 S2 → 70~85 S3 → 85~95 S2(물이 줄어듦) → 95~110 S4(탄화) */
 export const MOCK_SESSION = {
-  durationSec: 90,
+  durationSec: 110,
   tickMs: 1000,
   segments: [
     { from: 0, to: 25, state: "S0" as StateCode },
     { from: 25, to: 45, state: "S1" as StateCode },
     { from: 45, to: 70, state: "S2" as StateCode },
     { from: 70, to: 85, state: "S3" as StateCode },
-    { from: 85, to: 90, state: "S2" as StateCode },
+    { from: 85, to: 95, state: "S2" as StateCode },
+    { from: 95, to: 110, state: "S4" as StateCode },
   ],
 } as const;
 
 /**
  * 모의 위험도 중심값. 설계서 §3.3 표의 상태별 위험도 범위(S0 0~20, S1 20~45,
- * S2 45~70, S3 85~100)의 중앙값이다. 실제 측정값이 아니라 화면 확인용 모의값이다.
+ * S2 45~70, S3 85~100)의 중앙값이다. S4(탄화)는 11/28 사용자 요청으로 추가했고
+ * 위험도 범위 95~100의 중앙값을 쓴다. 실제 측정값이 아니라 화면 확인용 모의값이다.
  */
 export const MOCK_RISK_CENTER: Record<StateCode, number> = {
   S0: 10,
   S1: 32,
   S2: 57,
   S3: 92,
+  S4: 98,
 };
 
 /** 모의 위험도 흔들림 폭(±). */
@@ -259,10 +372,25 @@ export const HELP_TEXT = {
   roi: "영상 위를 드래그해 냄비 영역(ROI)을 지정합니다. ROI 안쪽을 끌면 이동, 모서리를 끌면 크기 조절입니다. ROI가 선택된 상태에서 방향키로 이동, Shift+방향키로 크기 조절이 됩니다.",
   webcamSecure:
     "웹캠은 HTTPS 또는 localhost에서만 동작합니다. 주소가 http://로 시작하면 브라우저가 카메라를 막습니다.",
+  webcamPortrait:
+    "폰을 가로로 돌리면 냄비가 더 크게 보여요. 카메라는 가로(16:9) 화면으로 열립니다.",
   sampleMissing:
     "샘플 영상 파일이 아직 없습니다. public/samples/ 폴더에 파일명 규칙대로 mp4를 넣으면 재생됩니다.",
+  sampleSimulated:
+    "이 클립은 영상만 실제이고, 옆의 캡션·위험도·단계 판정은 3단계 추론 전까지 쓰는 모의 타임라인입니다.",
   mockVideoMissing:
     "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
   mockVideoNote:
     "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립을 반복 재생합니다. 화면의 위험도·캡션은 모의 데이터입니다.",
 } as const;
+
+/** 웹캠 요청 제원. 휴대폰 세로 화면에서도 16:9 가로 프레임이 먼저 열리게 한다. */
+export const WEBCAM_CONSTRAINTS = {
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  aspectRatio: { ideal: 16 / 9 },
+  facingMode: { ideal: "environment" },
+} as const;
+
+/** 세로 화면 안내 배지를 띄울지 판단하는 미디어쿼리. */
+export const PORTRAIT_QUERY = "(orientation: portrait)";

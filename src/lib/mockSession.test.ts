@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { MOCK_RISK_CENTER, MOCK_SESSION } from "@/lib/config";
-import { buildMockFrame, buildMockSession, mockRiskAt, stateAt } from "@/lib/mockSession";
+import { MOCK_RISK_CENTER, MOCK_SESSION, STATES, STATE_ORDER } from "@/lib/config";
+import {
+  PROBS_BY_STATE,
+  buildMockFrame,
+  buildMockSession,
+  mockRiskAt,
+  stateAt,
+} from "@/lib/mockSession";
 
 describe("모의 세션 구간", () => {
-  it("설계서 §4.3의 구간 경계와 정확히 일치한다", () => {
+  it("구간 경계와 정확히 일치한다(S4 탄화 단계 포함)", () => {
     expect(stateAt(0)).toBe("S0");
     expect(stateAt(24)).toBe("S0");
     expect(stateAt(25)).toBe("S1");
@@ -14,10 +20,12 @@ describe("모의 세션 구간", () => {
     expect(stateAt(70)).toBe("S3");
     expect(stateAt(84)).toBe("S3");
     expect(stateAt(85)).toBe("S2");
-    expect(stateAt(89)).toBe("S2");
+    expect(stateAt(94)).toBe("S2");
+    expect(stateAt(95)).toBe("S4");
+    expect(stateAt(109)).toBe("S4");
   });
 
-  it("90초 전체가 1초 간격으로 만들어진다", () => {
+  it("110초 전체가 1초 간격으로 만들어진다", () => {
     const frames = buildMockSession();
     expect(frames).toHaveLength(MOCK_SESSION.durationSec);
     expect(frames[0].log.t).toBe(0);
@@ -27,6 +35,12 @@ describe("모의 세션 구간", () => {
   it("S3 구간의 위험도는 위험 기준선(85) 이상이다", () => {
     for (let t = 70; t < 85; t += 1) {
       expect(mockRiskAt(t)).toBeGreaterThanOrEqual(85);
+    }
+  });
+
+  it("S4 구간의 위험도는 S3보다 높고 90 이상이다", () => {
+    for (let t = 95; t < MOCK_SESSION.durationSec; t += 1) {
+      expect(mockRiskAt(t)).toBeGreaterThanOrEqual(90);
     }
   });
 
@@ -46,5 +60,35 @@ describe("모의 세션 구간", () => {
     expect(MOCK_RISK_CENTER.S1).toBe(32);
     expect(MOCK_RISK_CENTER.S2).toBe(57);
     expect(MOCK_RISK_CENTER.S3).toBe(92);
+    expect(MOCK_RISK_CENTER.S4).toBe(98);
+  });
+});
+
+describe("5단계 분류 체계(S0~S4)", () => {
+  it("단계 목록·표시 이름·아이콘이 모두 S4까지 갖춰져 있다", () => {
+    expect(STATE_ORDER).toEqual(["S0", "S1", "S2", "S3", "S4"]);
+    expect(STATES.S4.labelKo).toBe("탄화 위험");
+    expect(STATES.S4.actionKo).toBe("불 끄고 환기");
+    // 색만으로 구분하지 않도록 S4는 S3와 다른 아이콘(연기)을 쓴다.
+    expect(STATES.S4.icon).toBe("smoke");
+    expect(STATES.S4.icon).not.toBe(STATES.S3.icon);
+  });
+
+  it("모든 단계의 확률 분포는 5개 값이고 합이 1이다", () => {
+    for (const code of STATE_ORDER) {
+      const probs = PROBS_BY_STATE[code];
+      expect(Object.keys(probs)).toHaveLength(STATE_ORDER.length);
+      const sum = STATE_ORDER.reduce((acc, key) => acc + probs[key], 0);
+      expect(sum).toBeCloseTo(1, 6);
+    }
+  });
+
+  it("S4 캡션은 졸아듦·눌어붙음·연기를 말하고 근거에 연기가 있다", () => {
+    const frame = buildMockFrame(100);
+    expect(frame.log.state).toBe("S4");
+    expect(frame.log.captionKo).toContain("졸아");
+    expect(frame.log.captionKo).toContain("연기");
+    expect(frame.log.evidence.smoke.present).toBe(true);
+    expect(frame.log.evidence.potBottom).toBe("blackened");
   });
 });

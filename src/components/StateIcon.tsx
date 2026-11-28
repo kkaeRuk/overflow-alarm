@@ -66,6 +66,18 @@ export function StateIcon({
     );
   }
 
+  if (name === "smoke") {
+    return (
+      <svg {...common}>
+        {title ? <title>{title}</title> : null}
+        <path d="M8 18c2.2 0 2.2-2.4 4.4-2.4S14.6 18 16.8 18" />
+        <path d="M8.5 13.6c2 0 2-2.6 4-2.6s2 2.6 4 2.6" />
+        <path d="M10 9.4c1.5 0 1.5-2.4 3-2.4s1.5 2.4 3 2.4" />
+        <path d="M5 20.5h14" />
+      </svg>
+    );
+  }
+
   if (name === "gear") {
     return (
       <svg {...common}>

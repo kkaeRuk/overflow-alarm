@@ -44,3 +44,18 @@ if (typeof URL.createObjectURL !== "function") {
   URL.createObjectURL = () => "blob:test";
   URL.revokeObjectURL = () => {};
 }
+
+// jsdom에는 matchMedia가 없다. 웹캠 세로 화면 안내(useMediaQuery)가 이걸 쓴다.
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = (query: string) =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList;
+}
