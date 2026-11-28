@@ -206,7 +206,7 @@ export interface SampleSegment {
 /**
  * 모의 모드에서 재생하는 실제 끓는 물 클립.
  * 직접 촬영본(11/30 예정)이 준비되기 전까지 쓰는 무료 스톡 영상이며,
- * 90초 모의 세션 동안 반복 재생된다. 값은 모의 데이터이고 영상만 실제다.
+ * 110초 모의 세션 동안 반복 재생된다. 값은 모의 데이터이고 영상만 실제다.
  */
 export const MOCK_VIDEO = {
   path: "/samples/mock_boiling.mp4",

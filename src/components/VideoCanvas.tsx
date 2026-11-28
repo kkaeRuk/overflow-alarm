@@ -663,7 +663,9 @@ export function VideoCanvas() {
             <button type="button" className="btn" onClick={resetMock}>
               리셋
             </button>
-            <span className="text-[11px] text-slate-500">90초 모의 세션 · 1초마다 로그 1건</span>
+            <span className="text-[11px] text-slate-500">
+              {Math.round(MOCK_SESSION.durationSec)}초 모의 세션 · 1초마다 로그 1건
+            </span>
           </>
         ) : null}
 

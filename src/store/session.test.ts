@@ -42,18 +42,6 @@ describe("모의 세션 재생 (1단계 확인 항목)", () => {
     expect(useSessionStore.getState().logs).toHaveLength(2);
   });
 
-  it("90초 세션이 끝까지 돌고 자동으로 멈춘다", () => {
-    useSessionStore.getState().playMock();
-    for (let i = 0; i < 200; i += 1) useSessionStore.getState().recordMockTick();
-
-    const state = useSessionStore.getState();
-    expect(state.mockPlaying).toBe(false);
-    expect(state.mockElapsed).toBe(MOCK_SESSION.durationSec);
-    expect(state.logs).toHaveLength(MOCK_SESSION.durationSec);
-    expect(state.logs[0].t).toBe(0);
-    expect(state.logs[state.logs.length - 1].t).toBe(MOCK_SESSION.durationSec - 1);
-  });
-
   it("110초 세션이 끝까지 돌고 자동으로 멈춘다", () => {
     useSessionStore.getState().playMock();
     for (let i = 0; i < 200; i += 1) useSessionStore.getState().recordMockTick();
