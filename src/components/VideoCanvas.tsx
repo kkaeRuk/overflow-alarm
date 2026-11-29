@@ -219,6 +219,19 @@ export function VideoCanvas() {
     if (mode !== "sample" && mode !== "file" && mode !== "mock" && !video.paused) video.pause();
   }, [mode]);
 
+  // 웹캠으로 바꿨는데 카메라가 없거나 아직 안 열렸을 때, 이전 클립의 마지막 화면이
+  // 카메라 화면인 것처럼 남지 않도록 src를 비운다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || mode !== "webcam") return;
+    if (video.srcObject) return;
+    if (video.hasAttribute("src")) {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+  }, [mode]);
+
   // 정적 HTML이 먼저 그려지고 하이드레이션이 늦게 끝나면, 그 사이에 이미 끝난
   // loadedmetadata 이벤트를 놓친다. readyState로 한 번 더 확인해 준비 상태를 맞춘다.
   useEffect(() => {
