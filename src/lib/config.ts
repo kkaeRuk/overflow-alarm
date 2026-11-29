@@ -142,14 +142,19 @@ export const EMBEDDING_RISK_WEIGHTS: Record<StateCode, number> = {
   S4: 1,
 };
 
-/** 샘플·파일 모드의 재생 컨트롤(탐색 바·건너뛰기·배속). */
+/**
+ * 모의·샘플·파일 모드의 재생 컨트롤(탐색 바·건너뛰기·배속).
+ * 모의 세션은 1초 단위 각본이라 탐색 바 간격도 1초로 둔다.
+ */
 export const PLAYBACK = {
   /** 배속 버튼에 보이는 값. 첫 값이 기본(1x). */
   speeds: [1, 1.5, 2] as const,
   /** 건너뛰기 버튼 한 번의 이동 시간(초) */
   skipSec: 5,
-  /** 탐색 바의 최소 간격(초) */
+  /** 샘플·파일 탐색 바의 최소 간격(초) */
   seekStepSec: 0.1,
+  /** 모의 탐색 바의 최소 간격(초). 모의 각본이 1초마다 한 줄이라 1초다. */
+  mockSeekStepSec: 1,
 } as const;
 
 export const DEFAULT_ROI: RoiRect = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
@@ -361,7 +366,7 @@ export interface SampleSegment {
 /**
  * 모의 모드에서 재생하는 실제 끓는 물 클립.
  * 직접 촬영본(11/30 예정)이 준비되기 전까지 쓰는 무료 스톡 영상이며,
- * 110초 모의 세션 동안 반복 재생된다. 값은 모의 데이터이고 영상만 실제다.
+ * 45초 모의 세션 동안 반복 재생된다. 값은 모의 데이터이고 영상만 실제다.
  */
 export const MOCK_VIDEO = {
   path: "/samples/mock_boiling.mp4",
@@ -487,22 +492,26 @@ export function findSample(id: string): SampleClip | undefined {
 
 /**
  * 모의 세션 구간(설계서 §4.3 + 11/28 탄화 단계 추가).
- *  0~25 S0 → 25~45 S1 → 45~70 S2 → 70~85 S3 → 85~95 S2(물이 줄어듦) → 95~110 S4(탄화)
+ *  0~7 S0 → 7~15 S1 → 15~25 S2 → 25~35 S3 → 35~45 S4(탄화)
+ *
+ * 2026-11-29 발표 시연용으로 110초 각본을 45초로 압축했다(사용자 요청). 단계 순서는 그대로
+ * 두고 구간 길이만 줄였으며, 물이 줄어드는 S2 구간(옛 85~95초)은 발표에서 설명이 겹쳐 빼서
+ * S3 다음에 바로 S4로 간다.
  *
  * 구간마다 관찰 문장을 여러 개 두고 `captionRotateSec`마다 번갈아 쓴다. 상태 하나에
- * 문장 하나만 두면 같은 줄이 25초 동안 그대로 반복되어 기계적으로 읽혀서(2026-11-29 사용자 지적)
+ * 문장 하나만 두면 같은 줄이 한 구간 내내 그대로 반복되어 기계적으로 읽혀서(2026-11-29 사용자 지적)
  * 실제로 냄비를 보며 말하는 것처럼 문장을 나눴다. 문장에는 픽셀 비율 같은 수치를 넣지 않는다
  * — 수치는 판정 근거(evidence·basis) 쪽에 남기고, 캡션은 보이는 상황만 말한다.
  */
 export const MOCK_SESSION = {
-  durationSec: 110,
+  durationSec: 45,
   tickMs: 1000,
   /** 같은 구간 안에서 관찰 문장을 바꾸는 간격(초) */
-  captionRotateSec: 4,
+  captionRotateSec: 3,
   segments: [
     {
       from: 0,
-      to: 25,
+      to: 7,
       state: "S0" as StateCode,
       captionsKo: [
         "물 표면이 잔잔하고 기포가 보이지 않습니다. 아직 끓기 전이라 그대로 두어도 됩니다.",
@@ -516,8 +525,8 @@ export const MOCK_SESSION = {
       ],
     },
     {
-      from: 25,
-      to: 45,
+      from: 7,
+      to: 15,
       state: "S1" as StateCode,
       captionsKo: [
         "바닥에서 작은 기포가 하나둘 올라오기 시작했습니다. 표면은 아직 조용한 편입니다.",
@@ -531,8 +540,8 @@ export const MOCK_SESSION = {
       ],
     },
     {
-      from: 45,
-      to: 70,
+      from: 15,
+      to: 25,
       state: "S2" as StateCode,
       captionsKo: [
         "물이 팔팔 끓습니다. 큰 기포가 터지고 수면이 요동치며 김이 올라옵니다.",
@@ -546,8 +555,8 @@ export const MOCK_SESSION = {
       ],
     },
     {
-      from: 70,
-      to: 85,
+      from: 25,
+      to: 35,
       state: "S3" as StateCode,
       captionsKo: [
         "흰 거품이 냄비 벽을 타고 테두리까지 차올랐습니다. 넘치기 전에 불을 줄여 주세요.",
@@ -561,23 +570,8 @@ export const MOCK_SESSION = {
       ],
     },
     {
-      from: 85,
-      to: 95,
-      state: "S2" as StateCode,
-      captionsKo: [
-        "거품이 잦아들고 수면이 내려갔습니다. 물이 줄어든 것으로 보입니다.",
-        "끓는 기포는 남아 있지만 거품 높이는 낮아졌습니다. 물이 꽤 졸았습니다.",
-        "수면이 내려앉았습니다. 바닥이 드러나기 시작하니 불을 조금 낮춰도 됩니다.",
-      ],
-      captionsEn: [
-        "The foam has settled and the surface has dropped. The water looks reduced.",
-        "Bubbles are still bursting but the foam is lower. Quite a lot of water has boiled off.",
-        "The surface has fallen and the bottom is starting to show. The heat can come down a little.",
-      ],
-    },
-    {
-      from: 95,
-      to: 110,
+      from: 35,
+      to: 45,
       state: "S4" as StateCode,
       captionsKo: [
         "물기가 거의 다 졸아 냄비 바닥이 드러났습니다. 눌어붙은 자리에서 연기가 피어오릅니다.",
@@ -635,11 +629,11 @@ export const HELP_TEXT = {
   sampleLive:
     "실시간 VLM 분석은 샘플 영상을 재생하면서 실제 VLM+임베딩 파이프라인을 돌립니다. 설정에 VLM 키를 넣어야 하고, 키가 없으면 같은 파이프라인의 오프라인 휴리스틱으로 도는 것을 화면에 그대로 밝힙니다.",
   seek:
-    "탐색 바로 원하는 지점으로 바로 이동하고, −5초·+5초로 앞뒤를 건너뜁니다(샘플·파일 모드). 샘플의 타임라인 데모는 이동한 지점의 단계로 바로 맞춰지고, 실시간 분석은 이동한 지점부터 새로 분석합니다.",
+    "탐색 바로 원하는 지점으로 바로 이동하고, −5초·+5초로 앞뒤를 건너뜁니다(모의·샘플·파일 모드). 모의 세션과 샘플의 타임라인 데모는 이동한 지점의 단계·위험도·캡션으로 바로 맞춰지고, 실시간 분석은 이동한 지점부터 새로 분석합니다. 배속을 올리면 모의 타이머와 영상이 함께 빨라집니다.",
   mockVideoMissing:
     "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
   mockVideoNote:
-    "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립(12초)을 반복 재생합니다. 화면의 위험도·캡션은 110초 모의 각본을 따라가므로 영상과 단계가 정확히 겹치지는 않습니다.",
+    "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립(12초)을 반복 재생합니다. 화면의 위험도·캡션은 45초 모의 각본을 따라가므로 영상과 단계가 정확히 겹치지는 않습니다. 탐색 바로 원하는 단계를 바로 띄울 수 있습니다.",
 } as const;
 
 /** 웹캠 요청 제원. 휴대폰 세로 화면에서도 16:9 가로 프레임이 먼저 열리게 한다. */

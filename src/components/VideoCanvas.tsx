@@ -102,6 +102,9 @@ export function VideoCanvas() {
   const settings = useSessionStore((s) => s.settings);
   const mockElapsed = useSessionStore((s) => s.mockElapsed);
   const mockPlaying = useSessionStore((s) => s.mockPlaying);
+  const mockRate = useSessionStore((s) => s.mockRate);
+  const setMockRate = useSessionStore((s) => s.setMockRate);
+  const syncMockPosition = useSessionStore((s) => s.syncMockPosition);
   const playMock = useSessionStore((s) => s.playMock);
   const pauseMock = useSessionStore((s) => s.pauseMock);
   const resetMock = useSessionStore((s) => s.resetMock);
@@ -280,12 +283,17 @@ export function VideoCanvas() {
     });
   }, [videoSrc, mode]);
 
-  // 재생 속도: 샘플·파일에서만 배속을 쓴다(모의·웹캠은 1x).
+  // 재생 속도: 모의는 모의 배속, 샘플·파일은 화면의 배속 버튼을 쓴다(웹캠은 1x).
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.playbackRate = mode === "sample" || mode === "file" ? playbackRate : 1;
-  }, [playbackRate, mode, videoSrc, videoReady]);
+    video.playbackRate =
+      mode === "mock"
+        ? mockRate
+        : mode === "sample" || mode === "file"
+          ? playbackRate
+          : 1;
+  }, [playbackRate, mockRate, mode, videoSrc, videoReady]);
 
   // 다른 클립이나 파일을 열면 탐색 바의 시간을 처음으로 돌린다.
   // (렌더 중 조정 패턴: effect 안에서 setState하지 않고 소스가 바뀐 순간 한 번만 맞춘다)
@@ -621,10 +629,37 @@ export function VideoCanvas() {
   };
 
   const changeRate = (rate: number) => {
-    setPlaybackRate(rate);
+    if (mode === "mock") {
+      // 모의 배속은 store에 둔다(타이머 간격은 page.tsx가 이 값으로 잡는다).
+      setMockRate(rate);
+    } else {
+      setPlaybackRate(rate);
+    }
     const video = videoRef.current;
     if (video) video.playbackRate = rate;
   };
+
+  /**
+   * 모의 탐색: 그 초의 판정으로 화면을 즉시 맞추고, 반복 재생 중인 클립도 같은 지점으로 옮긴다.
+   * 클립은 12초짜리라 세션 초를 클립 길이로 나눈 나머지 위치에 둔다(화면과 단계가 대략 맞도록).
+   */
+  const seekMockTo = useCallback(
+    (seconds: number) => {
+      const target = clamp(Math.round(seconds), 0, MOCK_SESSION.durationSec);
+      syncMockPosition(target);
+      const video = videoRef.current;
+      if (!video) return;
+      const clipLength =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+      if (clipLength) {
+        video.currentTime = target >= MOCK_SESSION.durationSec ? 0 : target % clipLength;
+      }
+      setCurrentTime(video.currentTime);
+    },
+    [syncMockPosition],
+  );
+
+  const skipMock = (delta: number) => seekMockTo(mockElapsed + delta);
 
   const restartVideo = () => {
     const video = videoRef.current;
@@ -714,7 +749,14 @@ export function VideoCanvas() {
               setVideoReady(true);
               const video = videoRef.current;
               if (video && Number.isFinite(video.duration)) setDuration(video.duration);
-              if (video) video.playbackRate = mode === "sample" || mode === "file" ? playbackRate : 1;
+              if (video) {
+                video.playbackRate =
+                  mode === "mock"
+                    ? mockRate
+                    : mode === "sample" || mode === "file"
+                      ? playbackRate
+                      : 1;
+              }
             }}
             onDurationChange={(event) => {
               const value = event.currentTarget.duration;
@@ -960,15 +1002,15 @@ export function VideoCanvas() {
         ) : null}
       </div>
 
-      {/* 재생 위치·배속: 샘플·파일 영상을 앞뒤로 빨리 감아 원하는 구간을 바로 본다 */}
-      {mode === "sample" || mode === "file" ? (
+      {/* 재생 위치·배속: 모의 세션과 샘플·파일 영상을 앞뒤로 빨리 감아 원하는 구간을 바로 본다 */}
+      {mode === "mock" || mode === "sample" || mode === "file" ? (
         <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               className="btn"
-              onClick={() => skip(-PLAYBACK.skipSec)}
-              disabled={!videoReady}
+              onClick={() => (mode === "mock" ? skipMock(-PLAYBACK.skipSec) : skip(-PLAYBACK.skipSec))}
+              disabled={mode !== "mock" && !videoReady}
               aria-label={`${PLAYBACK.skipSec}초 뒤로`}
             >
               <span aria-hidden>⏪</span> −{PLAYBACK.skipSec}초
@@ -976,8 +1018,8 @@ export function VideoCanvas() {
             <button
               type="button"
               className="btn"
-              onClick={() => skip(PLAYBACK.skipSec)}
-              disabled={!videoReady}
+              onClick={() => (mode === "mock" ? skipMock(PLAYBACK.skipSec) : skip(PLAYBACK.skipSec))}
+              disabled={mode !== "mock" && !videoReady}
               aria-label={`${PLAYBACK.skipSec}초 앞으로`}
             >
               +{PLAYBACK.skipSec}초 <span aria-hidden>⏩</span>
@@ -986,33 +1028,48 @@ export function VideoCanvas() {
               type="range"
               className="min-w-[8rem] flex-1 accent-slate-700"
               min={0}
-              max={duration > 0 ? duration : 1}
-              step={PLAYBACK.seekStepSec}
-              value={Math.min(currentTime, duration > 0 ? duration : 1)}
-              onChange={(event) => seekTo(Number(event.target.value))}
+              max={mode === "mock" ? MOCK_SESSION.durationSec : duration > 0 ? duration : 1}
+              step={mode === "mock" ? PLAYBACK.mockSeekStepSec : PLAYBACK.seekStepSec}
+              value={
+                mode === "mock"
+                  ? Math.min(mockElapsed, MOCK_SESSION.durationSec)
+                  : Math.min(currentTime, duration > 0 ? duration : 1)
+              }
+              onChange={(event) =>
+                mode === "mock" ? seekMockTo(Number(event.target.value)) : seekTo(Number(event.target.value))
+              }
               aria-label="재생 위치"
-              aria-valuetext={`${formatClock(currentTime)} / ${formatClock(duration)}`}
-              disabled={!videoReady}
+              aria-valuetext={
+                mode === "mock"
+                  ? `${formatClock(mockElapsed)} / ${formatClock(MOCK_SESSION.durationSec)}`
+                  : `${formatClock(currentTime)} / ${formatClock(duration)}`
+              }
+              disabled={mode !== "mock" && !videoReady}
             />
             <span className="font-mono text-[11px] font-semibold text-slate-600">
-              {formatClock(currentTime)} / {formatClock(duration)}
+              {mode === "mock"
+                ? `${formatClock(mockElapsed)} / ${formatClock(MOCK_SESSION.durationSec)}`
+                : `${formatClock(currentTime)} / ${formatClock(duration)}`}
             </span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-semibold text-slate-600">배속</span>
             <div role="group" aria-label="재생 배속" className="flex gap-1">
-              {PLAYBACK.speeds.map((rate) => (
-                <button
-                  key={rate}
-                  type="button"
-                  className={`btn ${playbackRate === rate ? "btn-primary" : ""}`}
-                  aria-pressed={playbackRate === rate}
-                  onClick={() => changeRate(rate)}
-                  disabled={!videoReady}
-                >
-                  {rate}x
-                </button>
-              ))}
+              {PLAYBACK.speeds.map((rate) => {
+                const active = mode === "mock" ? mockRate === rate : playbackRate === rate;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    className={`btn ${active ? "btn-primary" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => changeRate(rate)}
+                    disabled={mode !== "mock" && !videoReady}
+                  >
+                    {rate}x
+                  </button>
+                );
+              })}
             </div>
             <span className="text-[10px] leading-snug text-slate-400">{HELP_TEXT.seek}</span>
           </div>

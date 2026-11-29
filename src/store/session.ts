@@ -58,6 +58,8 @@ interface SessionState {
 
   mockElapsed: number;
   mockPlaying: boolean;
+  /** 모의 세션 배속(1·1.5·2). 타이머 간격과 영상 재생 속도를 함께 바꾼다. */
+  mockRate: number;
 
   /** 실시간 분석(VLM) 설정. API 키는 localStorage에만 저장한다. */
   vlm: VlmConfig;
@@ -94,6 +96,13 @@ interface SessionState {
   pauseMock: () => void;
   resetMock: () => void;
   recordMockTick: () => void;
+  /** 모의 배속을 바꾼다. 타이머는 page.tsx가 이 값으로 간격을 잡는다. */
+  setMockRate: (rate: number) => void;
+  /**
+   * 모의 탐색 바로 재생 위치를 옮겼을 때: 그 초의 상태·위험도·캡션으로 화면을 바로 맞추고,
+   * 뒤로 감았으면 그 이후(미래)의 로그·차트는 지운다(샘플 탐색과 같은 규칙).
+   */
+  syncMockPosition: (seconds: number) => void;
 
   /** 영상의 현재 재생 위치(초)로 샘플 모의 판정을 한 줄 쌓는다. 같은 초는 한 번만. */
   recordSampleTick: (videoSeconds: number) => void;
@@ -156,6 +165,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   mockElapsed: 0,
   mockPlaying: false,
+  mockRate: 1,
 
   vlm: EMPTY_VLM,
   liveSource: null,
@@ -275,6 +285,30 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
 
   pauseMock: () => set({ mockPlaying: false }),
 
+  setMockRate: (rate) => set({ mockRate: rate > 0 ? rate : 1 }),
+
+  syncMockPosition: (seconds) =>
+    set((state) => {
+      if (state.mode !== "mock") return state;
+      const max = MOCK_SESSION.durationSec;
+      const target = Math.min(Math.max(0, Math.round(seconds)), max);
+      // 끝(45초)으로 옮겨도 보여 줄 판정은 마지막 1초(44초) 프레임이다.
+      const t = Math.min(target, max - 1);
+      const frame = buildMockFrame(t);
+
+      const logs = state.logs.filter((log) => log.t < t);
+      const riskSeries = state.riskSeries.filter((point) => point.t < t);
+
+      return {
+        mockElapsed: target,
+        mockPlaying: target >= max ? false : state.mockPlaying,
+        logs: [...logs, frame.log].slice(-MAX_STORED_LOGS),
+        riskSeries: appendRiskPoint({ ...state, riskSeries }, frame.point),
+        latest: frame.judgement,
+        latestCaption: frame.caption,
+      };
+    }),
+
   resetMock: () =>
     set({
       mockElapsed: 0,
@@ -295,6 +329,12 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       }
 
       const frame = buildMockFrame(t);
+      // 탐색 바로 같은 초로 옮겨 둔 직후에는 그 초를 다시 쌓지 않는다.
+      const last = state.logs.length ? state.logs[state.logs.length - 1] : null;
+      if (last && last.id === frame.log.id) {
+        const next = state.mockElapsed + 1;
+        return { mockElapsed: next, mockPlaying: next < MOCK_SESSION.durationSec };
+      }
       const nextElapsed = state.mockElapsed + 1;
 
       return {

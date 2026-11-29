@@ -21,6 +21,7 @@ function resetStore() {
     latestCaption: null,
     mockElapsed: 0,
     mockPlaying: false,
+    mockRate: 1,
     sampleElapsed: 0,
   });
 }
@@ -78,7 +79,7 @@ describe("모의 세션 재생 (1단계 확인 항목)", () => {
     expect(useSessionStore.getState().logs).toHaveLength(2);
   });
 
-  it("110초 세션이 끝까지 돌고 자동으로 멈춘다", () => {
+  it("45초 세션이 끝까지 돌고 자동으로 멈춘다", () => {
     useSessionStore.getState().playMock();
     for (let i = 0; i < 200; i += 1) useSessionStore.getState().recordMockTick();
 
@@ -90,20 +91,18 @@ describe("모의 세션 재생 (1단계 확인 항목)", () => {
     expect(state.logs[state.logs.length - 1].t).toBe(MOCK_SESSION.durationSec - 1);
   });
 
-  it("70초에 S3로 올라가 85초에 S2로 내려오고, 95초부터 S4(탄화)가 된다", () => {
+  it("25초에 S3로 올라가 35초부터 S4(탄화)가 된다", () => {
     useSessionStore.getState().playMock();
     for (let i = 0; i < 200; i += 1) useSessionStore.getState().recordMockTick();
 
     const byT = new Map(useSessionStore.getState().logs.map((log) => [log.t, log]));
-    expect(byT.get(69)?.state).toBe("S2");
-    expect(byT.get(70)?.state).toBe("S3");
-    expect(byT.get(84)?.state).toBe("S3");
-    expect(byT.get(85)?.state).toBe("S2");
-    expect(byT.get(94)?.state).toBe("S2");
-    expect(byT.get(95)?.state).toBe("S4");
-    expect(byT.get(109)?.state).toBe("S4");
-    expect(byT.get(70)?.risk).toBeGreaterThanOrEqual(85);
-    expect(byT.get(100)?.risk).toBeGreaterThanOrEqual(90);
+    expect(byT.get(24)?.state).toBe("S2");
+    expect(byT.get(25)?.state).toBe("S3");
+    expect(byT.get(34)?.state).toBe("S3");
+    expect(byT.get(35)?.state).toBe("S4");
+    expect(byT.get(44)?.state).toBe("S4");
+    expect(byT.get(25)?.risk).toBeGreaterThanOrEqual(85);
+    expect(byT.get(40)?.risk).toBeGreaterThanOrEqual(90);
   });
 
   it("일시정지하면 시간이 멈춘다", () => {
@@ -144,6 +143,74 @@ describe("모의 세션 재생 (1단계 확인 항목)", () => {
     useSessionStore.getState().setMode("sample");
     expect(useSessionStore.getState().mockPlaying).toBe(false);
     expect(useSessionStore.getState().roiPreview).toBeNull();
+  });
+});
+
+describe("모의 세션 탐색 바", () => {
+  it("이동한 초의 판정으로 바로 맞춘다", () => {
+    useSessionStore.getState().syncMockPosition(30);
+
+    const state = useSessionStore.getState();
+    expect(state.mockElapsed).toBe(30);
+    expect(state.latest?.state).toBe("S3");
+    expect(state.latest?.risk).toBeGreaterThanOrEqual(85);
+    expect(state.logs).toHaveLength(1);
+    expect(state.logs[0].t).toBe(30);
+    expect(state.latestCaption?.captionKo).toContain("거품");
+  });
+
+  it("뒤로 감으면 그 뒤(미래)의 로그·차트를 지운다", () => {
+    useSessionStore.getState().playMock();
+    // playMock이 0초를 한 번 쌓고, 틱마다 1초씩 늘어난다 → 0~39초 로그 40건.
+    for (let i = 0; i < 39; i += 1) useSessionStore.getState().recordMockTick();
+    expect(useSessionStore.getState().logs).toHaveLength(40);
+    expect(useSessionStore.getState().mockElapsed).toBe(40);
+
+    useSessionStore.getState().syncMockPosition(10);
+
+    const state = useSessionStore.getState();
+    expect(state.logs.map((log) => log.t)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(state.riskSeries.map((point) => point.t)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ]);
+    expect(state.latest?.state).toBe("S1");
+    expect(state.mockPlaying).toBe(true);
+  });
+
+  it("끝(45초)을 넘는 위치는 마지막 프레임으로 잘리고 재생을 멈춘다", () => {
+    useSessionStore.getState().playMock();
+    useSessionStore.getState().syncMockPosition(999);
+
+    const state = useSessionStore.getState();
+    expect(state.mockElapsed).toBe(MOCK_SESSION.durationSec);
+    expect(state.mockPlaying).toBe(false);
+    expect(state.latest?.state).toBe("S4");
+    expect(state.logs.at(-1)?.t).toBe(MOCK_SESSION.durationSec - 1);
+    expect(state.riskSeries.at(-1)?.t).toBe(MOCK_SESSION.durationSec - 1);
+  });
+
+  it("탐색 직후 틱이 같은 초를 두 번 쌓지 않는다", () => {
+    useSessionStore.getState().playMock();
+    useSessionStore.getState().syncMockPosition(20);
+    useSessionStore.getState().recordMockTick();
+
+    const state = useSessionStore.getState();
+    expect(state.logs.filter((log) => log.t === 20)).toHaveLength(1);
+    expect(state.mockElapsed).toBe(21);
+  });
+
+  it("배속은 0 이하를 받으면 1x로 되돌린다", () => {
+    useSessionStore.getState().setMockRate(2);
+    expect(useSessionStore.getState().mockRate).toBe(2);
+    useSessionStore.getState().setMockRate(0);
+    expect(useSessionStore.getState().mockRate).toBe(1);
+  });
+
+  it("모의 모드가 아니면 탐색을 무시한다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().syncMockPosition(30);
+    expect(useSessionStore.getState().logs).toHaveLength(0);
+    expect(useSessionStore.getState().mockElapsed).toBe(0);
   });
 });
 

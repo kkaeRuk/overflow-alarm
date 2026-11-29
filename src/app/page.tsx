@@ -13,21 +13,24 @@ import { MOCK_SESSION } from "@/lib/config";
 import { useSessionStore } from "@/store/session";
 
 export default function Home() {
+  const mockRate = useSessionStore((s) => s.mockRate);
+
   // 저장된 VLM 설정(키 포함)은 브라우저에만 있으므로, 하이드레이션이 끝난 뒤 한 번 읽어 온다.
   useEffect(() => {
     useSessionStore.getState().hydrateVlm();
   }, []);
 
-  // 모의 세션 재생: 1초마다 store에 한 줄씩 밀어 넣는다(로그·차트 동시 갱신).
+  // 모의 세션 재생: 1초당 한 줄씩 store에 밀어 넣는다(로그·차트 동시 갱신).
+  // 배속이 2x면 타이머 간격을 절반으로 줄여 모의 시계와 영상이 함께 빨라진다.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const store = useSessionStore.getState();
       if (store.mode !== "mock" || !store.mockPlaying) return;
       store.recordMockTick();
-    }, MOCK_SESSION.tickMs);
+    }, Math.round(MOCK_SESSION.tickMs / mockRate));
 
     return () => window.clearInterval(timer);
-  }, []);
+  }, [mockRate]);
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">

@@ -29,6 +29,7 @@ function resetStore() {
     latestCaption: null,
     mockElapsed: 0,
     mockPlaying: false,
+    mockRate: 1,
     sampleElapsed: 0,
     vlm: EMPTY_VLM,
     liveSource: null,
@@ -90,8 +91,8 @@ describe("상태 배지", () => {
     expect(screen.getByText("대기 중")).toBeTruthy();
   });
 
-  it("70초에 도달하면 색·아이콘·텍스트 3중 표기로 넘침 위험을 보여 준다", () => {
-    runMockTo(75);
+  it("30초에 도달하면 색·아이콘·텍스트 3중 표기로 넘침 위험을 보여 준다", () => {
+    runMockTo(30);
     const { container } = render(<StateBadge />);
 
     expect(screen.getAllByText("넘침 위험").length).toBeGreaterThan(0);
@@ -101,8 +102,8 @@ describe("상태 배지", () => {
     expect(container.querySelectorAll("svg").length).toBeGreaterThanOrEqual(6);
   });
 
-  it("100초에는 새 단계 '탄화 위험'과 '불 끄고 환기'를 보여 준다", () => {
-    runMockTo(101);
+  it("40초에는 새 단계 '탄화 위험'과 '불 끄고 환기'를 보여 준다", () => {
+    runMockTo(40);
     render(<StateBadge />);
 
     expect(screen.getAllByText("탄화 위험").length).toBeGreaterThan(0);
@@ -118,7 +119,7 @@ describe("상태 배지", () => {
 
 describe("경고 알림", () => {
   it("탄화 위험에서는 수분 증발·눌어붙음 경고를 띄운다", () => {
-    runMockTo(101);
+    runMockTo(40);
     render(<AlertBanner />);
 
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -128,7 +129,7 @@ describe("경고 알림", () => {
   });
 
   it("넘침 위험에서는 불을 줄이라는 경고를 띄운다", () => {
-    runMockTo(75);
+    runMockTo(30);
     render(<AlertBanner />);
     expect(screen.getByText("거품이 테두리까지 찼습니다")).toBeTruthy();
   });
@@ -296,9 +297,54 @@ describe("탐색 바·건너뛰기·배속", () => {
     expect(screen.getByRole("slider", { name: "재생 위치" })).toBeTruthy();
   });
 
-  it("모의·웹캠 모드에는 탐색 바를 두지 않는다(시간축이 세션 시계이므로)", () => {
-    const { container: mock } = render(<Home />);
-    expect(mock.querySelector('input[type="range"]')).toBeNull();
+  it("모의 모드에도 탐색 바·±5초·배속이 있고 45초 축을 보여 준다", () => {
+    const { container } = render(<Home />);
+
+    const slider = screen.getByRole("slider", { name: "재생 위치" }) as HTMLInputElement;
+    expect(slider.max).toBe("45");
+    expect(screen.getByRole("button", { name: "5초 뒤로" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "5초 앞으로" })).toBeTruthy();
+    for (const rate of ["1x", "1.5x", "2x"]) {
+      expect(screen.getByRole("button", { name: rate })).toBeTruthy();
+    }
+    expect(container.textContent).toContain("00:00 / 00:45");
+  });
+
+  it("모의 탐색 바로 옮기면 그 지점의 단계로 맞춰지고 시간도 함께 바뀐다", () => {
+    const { container } = render(<Home />);
+
+    fireEvent.change(screen.getByRole("slider", { name: "재생 위치" }), {
+      target: { value: "30" },
+    });
+
+    const state = useSessionStore.getState();
+    expect(state.mockElapsed).toBe(30);
+    expect(state.latest?.state).toBe("S3");
+    expect(state.logs.at(-1)?.t).toBe(30);
+    expect(container.textContent).toContain("00:30 / 00:45");
+  });
+
+  it("모의 +5초 버튼은 현재 위치에서 5초 앞으로 간다", () => {
+    useSessionStore.setState({ mockElapsed: 20 });
+    render(<Home />);
+
+    fireEvent.click(screen.getByRole("button", { name: "5초 앞으로" }));
+    expect(useSessionStore.getState().mockElapsed).toBe(25);
+    expect(useSessionStore.getState().latest?.state).toBe("S3");
+  });
+
+  it("모의 배속을 고르면 store의 모의 배속이 바뀐다", () => {
+    render(<Home />);
+
+    fireEvent.click(screen.getByRole("button", { name: "2x" }));
+    expect(useSessionStore.getState().mockRate).toBe(2);
+    expect(screen.getByRole("button", { name: "2x" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("웹캠 모드에는 탐색 바를 두지 않는다(카메라 생중계라 시간축이 없다)", () => {
+    useSessionStore.getState().setMode("webcam");
+    const { container } = render(<Home />);
+    expect(container.querySelector('input[type="range"]')).toBeNull();
   });
 
   it("배속 버튼을 누르면 그 배속이 선택된 것으로 표시된다", () => {

@@ -11,42 +11,41 @@ import {
 } from "@/lib/mockSession";
 
 describe("모의 세션 구간", () => {
-  it("구간 경계와 정확히 일치한다(S4 탄화 단계 포함)", () => {
+  it("구간 경계와 정확히 일치한다(S4 탄화 단계 포함, 45초 각본)", () => {
     expect(stateAt(0)).toBe("S0");
-    expect(stateAt(24)).toBe("S0");
-    expect(stateAt(25)).toBe("S1");
-    expect(stateAt(44)).toBe("S1");
-    expect(stateAt(45)).toBe("S2");
-    expect(stateAt(69)).toBe("S2");
-    expect(stateAt(70)).toBe("S3");
-    expect(stateAt(84)).toBe("S3");
-    expect(stateAt(85)).toBe("S2");
-    expect(stateAt(94)).toBe("S2");
-    expect(stateAt(95)).toBe("S4");
-    expect(stateAt(109)).toBe("S4");
+    expect(stateAt(6)).toBe("S0");
+    expect(stateAt(7)).toBe("S1");
+    expect(stateAt(14)).toBe("S1");
+    expect(stateAt(15)).toBe("S2");
+    expect(stateAt(24)).toBe("S2");
+    expect(stateAt(25)).toBe("S3");
+    expect(stateAt(34)).toBe("S3");
+    expect(stateAt(35)).toBe("S4");
+    expect(stateAt(44)).toBe("S4");
   });
 
-  it("110초 전체가 1초 간격으로 만들어진다", () => {
+  it("45초 전체가 1초 간격으로 만들어진다", () => {
     const frames = buildMockSession();
     expect(frames).toHaveLength(MOCK_SESSION.durationSec);
+    expect(MOCK_SESSION.durationSec).toBe(45);
     expect(frames[0].log.t).toBe(0);
     expect(frames[frames.length - 1].log.t).toBe(MOCK_SESSION.durationSec - 1);
   });
 
   it("S3 구간의 위험도는 위험 기준선(85) 이상이다", () => {
-    for (let t = 70; t < 85; t += 1) {
+    for (let t = 25; t < 35; t += 1) {
       expect(mockRiskAt(t)).toBeGreaterThanOrEqual(85);
     }
   });
 
   it("S4 구간의 위험도는 S3보다 높고 90 이상이다", () => {
-    for (let t = 95; t < MOCK_SESSION.durationSec; t += 1) {
+    for (let t = 35; t < MOCK_SESSION.durationSec; t += 1) {
       expect(mockRiskAt(t)).toBeGreaterThanOrEqual(90);
     }
   });
 
   it("S0 구간의 위험도는 주의 기준선(60)을 넘지 않는다", () => {
-    for (let t = 0; t < 25; t += 1) {
+    for (let t = 0; t < 7; t += 1) {
       expect(mockRiskAt(t)).toBeLessThan(60);
     }
   });
@@ -103,10 +102,10 @@ describe("5단계 분류 체계(S0~S4)", () => {
   });
 
   it("같은 구간에서도 캡션이 몇 초마다 바뀐다", () => {
-    // 0~25초 S0 구간 안에서 최소 세 문장이 번갈아 나온다.
+    // 0~7초 S0 구간 안에서 세 문장이 번갈아 나온다(captionRotateSec 3).
     const captions = new Set<string>();
-    for (let t = 0; t < 25; t += 1) captions.add(buildMockFrame(t).log.captionKo);
+    for (let t = 0; t < 7; t += 1) captions.add(buildMockFrame(t).log.captionKo);
     expect(captions.size).toBeGreaterThanOrEqual(3);
-    expect(mockCaptionTextAt(0).ko).not.toBe(mockCaptionTextAt(4).ko);
+    expect(mockCaptionTextAt(0).ko).not.toBe(mockCaptionTextAt(3).ko);
   });
 });
