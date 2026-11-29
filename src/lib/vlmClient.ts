@@ -23,6 +23,12 @@ export interface VlmJudgement {
   captionKo: string;
   captionEn: string;
   evidence: Evidence;
+  /**
+   * ROI 안에 조리 용기(냄비·프라이팬·주전자·뚝배기)가 보이고 그 안에서 무엇인가를
+   * 끓이거나 가열·조리하는 장면인지. false면 화면은 `미탐지`가 되고 5단계 판정을 하지 않는다.
+   * 응답에 이 키가 없으면(예전 모델·형식) true로 본다.
+   */
+  potPresent: boolean;
 }
 
 export const EMPTY_VLM: VlmConfig = { provider: "none", model: "", apiKey: "" };
@@ -44,11 +50,17 @@ const STATE_CODES: StateCode[] = ["S0", "S1", "S2", "S3", "S4"];
 
 export const VLM_PROMPT = [
   "너는 주방 냄비를 보는 비전 분석기다. 이미지는 냄비 영역(ROI)을 잘라 낸 한 장이다.",
+  "먼저 이 장면이 '무언가를 끓이거나 조리하는 장면'인지 판단해 pot_present(true/false)에 적는다.",
+  // 사용자가 2026-11-30에 덧붙인 기준: 냄비뿐 아니라 프라이팬·주전자·뚝배기까지, 그리고 아직 끓기 전(S0)도 포함한다.
+  // 반대로 사람·책상·방·식탁·빈 그릇·일반 배경은 조리 장면이 아니므로 pot_present=false → 미탐지.
+  "pot_present=true 기준: ROI 안에 냄비·프라이팬·주전자·뚝배기 같은 조리 용기가 보이고, 그 안(또는 위)에서 물·음식이 끓거나 가열·조리되는 장면. 조리를 시작하기 직전의 화구 위 용기 내부가 보이는 장면도 포함하며, 물이 아직 잔잔해 기포가 없어도(S0) 냄비 안을 비추고 있으면 true다.",
+  "pot_present=false 기준: 사람·책상·방·식탁·빈 그릇·설거지대·일반 배경처럼 냄비나 프라이팬으로 무엇을 끓이거나 조리하는 장면이 아닌 모든 경우. 냄비가 화면 밖에 있거나 너무 작아 용기 내부를 볼 수 없을 때도 false다.",
+  "pot_present=false이면 state는 \"S0\"로 두고, caption_ko에는 실제로 보이는 것만 적는다(예: \"책상과 키보드가 보이며 냄비가 없습니다.\"). 이 경우에도 JSON 키는 모두 채운다.",
   "다음 다섯 단계 중 하나로 판정한다:",
   "S0 안전(잔잔) / S1 예열(잔기포) / S2 팔팔 끓음 / S3 넘침 위험(거품이 테두리까지) / S4 탄화 위험(물이 졸아 바닥이 드러나고 검게 타거나 연기).",
   "반드시 아래 키만 가진 JSON 하나로만 답한다. 설명 문장이나 코드블록을 붙이지 않는다.",
-  '{"state":"S0~S4","risk":0~100,"confidence":0~1,"caption_ko":"한국어 한 문장","caption_en":"English one sentence","evidence":{"bubbles":{"size":"none|small|large","density":"none|sparse|dense"},"surface":"still|gentle|rolling|rising","foamHeight":"none|low|mid|near_rim","steam":"none|thin|plume","smoke":{"present":true|false,"color":"none|white|gray|blue_gray"},"potBottom":"normal|darkening|blackened","spill":{"present":true|false,"location":"none|rim|outside"}}}',
-  "risk는 상태에 맞게 매긴다(S0 0~20, S1 20~45, S2 45~70, S3 85~100, S4 95~100).",
+  '{"pot_present":true|false,"state":"S0~S4","risk":0~100,"confidence":0~1,"caption_ko":"한국어 한 문장","caption_en":"English one sentence","evidence":{"bubbles":{"size":"none|small|large","density":"none|sparse|dense"},"surface":"still|gentle|rolling|rising","foamHeight":"none|low|mid|near_rim","steam":"none|thin|plume","smoke":{"present":true|false,"color":"none|white|gray|blue_gray"},"potBottom":"normal|darkening|blackened","spill":{"present":true|false,"location":"none|rim|outside"}}}',
+  "risk는 상태에 맞게 매긴다(S0 0~20, S1 20~45, S2 45~70, S3 85~100, S4 95~100). pot_present=false이면 0으로 둔다.",
   "캡션은 화면에 보이는 것만 근거로 쓴다. 보이지 않는 것은 추측하지 않는다.",
   // 캡션이 곧 임베딩 판정의 입력이므로, 상태를 가르는 단서를 문장에 반드시 담게 한다.
   // (문장에서 '안전하다/위험하다' 같은 판단을 빼야 임베딩이 보이는 것만으로 판정한다.)
@@ -125,6 +137,21 @@ const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback:
   typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 
 /**
+ * VLM이 적은 `pot_present`를 읽는다. 제공자·모델에 따라 boolean/문자열이 섞여 오므로
+ * 둘 다 받는다. 값이 없거나 해석할 수 없으면 undefined(부르는 쪽에서 탐지됨으로 본다).
+ */
+export function parsePotPresent(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 0 ? false : value === 1 ? true : undefined;
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (["false", "no", "n", "0", "없음", "아니오"].includes(text)) return false;
+    if (["true", "yes", "y", "1", "있음", "예"].includes(text)) return true;
+  }
+  return undefined;
+}
+
+/**
  * VLM 응답 텍스트(JSON)를 화면 스키마로 바꾼다.
  * 형식이 어긋나면 예외를 던져 파이프라인이 휴리스틱으로 폴백하게 한다.
  */
@@ -138,13 +165,22 @@ export function parseVlmJudgement(text: string): VlmJudgement {
   if (!raw || typeof raw !== "object") throw new Error("VLM 응답이 비었습니다.");
   const data = raw as Record<string, unknown>;
 
+  // 예전 응답·다른 모델은 pot_present를 빼고 보낼 수 있다. 그때는 조리 장면으로 본다.
+  const potPresent = parsePotPresent(data.pot_present ?? data.cooking_target_present) ?? true;
+
   const stateText = String(data.state ?? data.state_code ?? "").toUpperCase();
   const match = stateText.match(/S[0-4]/);
-  if (!match) throw new Error("VLM 응답에 S0~S4 상태가 없습니다.");
-  const state = match[0] as StateCode;
+  // 미탐지일 때는 5단계 판정이 의미 없으므로 상태가 없어도 S0로 둔다(표시는 미탐지).
+  if (!match && potPresent) throw new Error("VLM 응답에 S0~S4 상태가 없습니다.");
+  const state = (match?.[0] as StateCode | undefined) ?? "S0";
 
   const riskNumber = Number(data.risk);
-  const risk = Number.isFinite(riskNumber) ? Math.round(clamp(riskNumber, 0, 100)) : null;
+  // 냄비가 없으면 위험도는 0(경보 없음). 상태별 기본값으로 되돌리지 않는다.
+  const risk = potPresent
+    ? Number.isFinite(riskNumber)
+      ? Math.round(clamp(riskNumber, 0, 100))
+      : null
+    : 0;
 
   const confidenceNumber = Number(data.confidence);
   const confidence = Number.isFinite(confidenceNumber)
@@ -162,7 +198,8 @@ export function parseVlmJudgement(text: string): VlmJudgement {
 
   if (!captionKo) throw new Error("VLM 응답에 한국어 캡션이 없습니다.");
 
-  const evidence = mergeEvidence(data.evidence, state);
+  // 냄비가 없으면 픽셀 근거 대신 중립 근거(기포·거품·연기 없음)를 둔다.
+  const evidence = potPresent ? mergeEvidence(data.evidence, state) : EVIDENCE_BY_STATE.S0;
   return {
     state,
     risk: risk ?? defaultRisk(state),
@@ -170,6 +207,7 @@ export function parseVlmJudgement(text: string): VlmJudgement {
     captionKo,
     captionEn: captionEn || captionKo,
     evidence,
+    potPresent,
   };
 }
 
@@ -325,6 +363,11 @@ export function vlmToJudgement(judgement: VlmJudgement, t: number): Judgement {
   const state = judgement.state;
   const conf = clamp(judgement.confidence, 0, 0.99);
   const probs: Record<StateCode, number> = { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 };
+  const potPresent = judgement.potPresent !== false;
+  if (!potPresent) {
+    // 미탐지: 5단계 판정을 하지 않았으므로 확률·위험도 모두 0.
+    return { t, state: "S0", risk: 0, probs, hold: false, potPresent: false };
+  }
   probs[state] = conf;
   const rest = (1 - conf) / 4;
   STATE_CODES.forEach((code) => {
@@ -332,5 +375,5 @@ export function vlmToJudgement(judgement: VlmJudgement, t: number): Judgement {
   });
   const others = STATE_CODES.filter((code) => code !== state).reduce((sum, code) => sum + probs[code], 0);
   probs[state] = Number((1 - others).toFixed(4));
-  return { t, state, risk: judgement.risk, probs, hold: false };
+  return { t, state, risk: judgement.risk, probs, hold: false, potPresent: true };
 }

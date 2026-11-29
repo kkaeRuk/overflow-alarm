@@ -9,7 +9,7 @@ import { useSessionStore } from "@/store/session";
 const PROBS = { S0: 0.05, S1: 0.1, S2: 0.7, S3: 0.1, S4: 0.05 } as Record<StateCode, number>;
 
 /** 실시간(웹캠·파일) 로그 한 줄을 store에 밀어 넣는다. 화면과 같은 경로로 판정이 들어간다. */
-function pushState(state: StateCode, risk = 70) {
+function pushState(state: StateCode, risk = 70, potPresent = true) {
   const t = 1;
   act(() => {
     useSessionStore.getState().pushLiveLog(
@@ -32,12 +32,13 @@ function pushState(state: StateCode, risk = 70) {
           potBottom: "normal",
           spill: { present: false, location: "none" },
         },
+        potPresent,
         hold: false,
         captionLatencyMs: null,
         source: "live",
         analyzer: "heuristic",
       },
-      { t, state, risk, probs: PROBS, hold: false },
+      { t, state, risk, probs: PROBS, potPresent, hold: false },
       {
         t,
         stateHint: state,
@@ -53,6 +54,7 @@ function pushState(state: StateCode, risk = 70) {
         captionKo: `${state} 관찰 문장`,
         captionEn: `${state} caption`,
         confidence: 0.7,
+        potPresent,
       },
     );
   });
@@ -142,6 +144,17 @@ describe("원격 알림 송신", () => {
     const adapter = setup({ room: "" });
     pushState("S3");
     expect(adapter.sent).toHaveLength(0);
+  });
+
+  it("미탐지(냄비 화면 아님)에는 알림을 보내지 않고, 냄비가 다시 잡히면 새 변경으로 보낸다", async () => {
+    const adapter = setup();
+    pushState("S0", 0, false);
+    expect(adapter.sent).toHaveLength(0);
+
+    // 직전 단계를 잊었으므로, 냄비가 다시 잡혀 같은 단계라도 보낸다.
+    pushState("S3", 90);
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).toContain("[S3]");
   });
 
   it("전송이 실패하면 화면에 이유를 남긴다", async () => {

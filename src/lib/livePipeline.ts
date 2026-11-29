@@ -5,7 +5,7 @@
 //   · 임베딩 호출이 실패하면 그 응답에 한해 VLM state_hint로 안전 폴백한다.
 //   · VLM 호출이 실패하면 휴리스틱 결과가 그대로 흐르고, 오류는 작은 상태 표시로만 남긴다.
 
-import { HEURISTIC, VLM } from "./config";
+import { HEURISTIC, NO_POT_TEXT, VLM } from "./config";
 import {
   PrototypeEmbeddingCache,
   classifyCaption,
@@ -18,6 +18,7 @@ import {
   type EmbeddingConfig,
 } from "./embeddingClient";
 import { HeuristicAnalyzer, type LiveAnalysis } from "./liveAnalyzer";
+import { noPotCaption, noPotProbs } from "./potState";
 import type { SampledFrame } from "./frame";
 import type { LiveSource, SessionLog } from "./types";
 import {
@@ -87,6 +88,13 @@ export class LivePipeline {
   private lastVlmAt: number | null = null;
   private vlmInFlight = false;
   private stopped = false;
+  /**
+   * 마지막 VLM 응답의 pot_present. VLM은 2.5초마다 부르고 휴리스틱은 1초마다 도므로,
+   * 미탐지로 판정된 뒤 다음 VLM 응답 전까지의 1초 항목도 같은 결론을 유지한다
+   * (안 그러면 책상 장면에서 1초마다 '미탐지 ↔ 안전(잔잔)'이 번갈아 깜박인다).
+   */
+  private lastPotPresent: boolean | null = null;
+  private lastNoPotCaption: { ko: string; en: string } | null = null;
 
   constructor(private readonly options: LivePipelineOptions) {
     this.now = options.now ?? (() => Date.now());
@@ -123,6 +131,8 @@ export class LivePipeline {
     this.analyzer.reset();
     this.startAt = null;
     this.lastVlmAt = null;
+    this.lastPotPresent = null;
+    this.lastNoPotCaption = null;
     this.prototypes.clear();
   }
 
@@ -135,6 +145,8 @@ export class LivePipeline {
   resetAnalyzer() {
     this.analyzer.reset();
     this.lastVlmAt = null;
+    this.lastPotPresent = null;
+    this.lastNoPotCaption = null;
   }
 
   /**
@@ -151,7 +163,12 @@ export class LivePipeline {
 
     const heuristic = this.analyzer.analyze(frame.imageData);
     if (this.stopped) return;
-    this.options.onEntry({ t, analysis: heuristic, source: "heuristic", latencyMs: null, error: null });
+    // 직전 VLM이 '냄비 없음'이었다면 이 1초 프레임도 미탐지로 이어 간다.
+    const analysis =
+      this.lastPotPresent === false && this.lastNoPotCaption
+        ? mergeNoPotHold(heuristic, this.lastNoPotCaption)
+        : heuristic;
+    this.options.onEntry({ t, analysis, source: "heuristic", latencyMs: null, error: null });
 
     const config = this.options.getVlm();
     if (!config) return;
@@ -185,6 +202,24 @@ export class LivePipeline {
       const judgement = await this.request(config, dataUrl);
       if (this.stopped) return;
       this.options.onVlmError?.(null);
+
+      // 1초 휴리스틱 항목이 같은 결론을 이어 가도록 마지막 pot_present를 기억한다.
+      this.lastPotPresent = judgement.potPresent !== false;
+      this.lastNoPotCaption = judgement.potPresent === false ? noPotCaption(judgement) : null;
+
+      // VLM이 ROI에서 조리 용기를 찾지 못했으면(pot_present=false) 5단계·임베딩 판정을 돌리지 않고
+      // 미탐지 한 건만 남긴다. VLM이 실제로 본 장면 문장은 캡션 로그에 그대로 보인다.
+      if (judgement.potPresent === false) {
+        this.options.onEmbeddingError?.(null);
+        this.options.onEntry({
+          t,
+          analysis: mergeNoPot(judgement, heuristic),
+          source: "vlm",
+          latencyMs: Math.round(this.now() - startedAt),
+          error: null,
+        });
+        return;
+      }
 
       const embeddingConfig = this.options.getEmbedding?.() ?? null;
       if (!embeddingConfig) {
@@ -261,9 +296,59 @@ export function mergeVlm(judgement: VlmJudgement, heuristic: LiveAnalysis): Live
     evidence: judgement.evidence,
     captionKo: judgement.captionKo,
     captionEn: judgement.captionEn,
+    potPresent: true,
     basis: "VLM 판정문(같은 프레임의 픽셀 지표는 참고로 함께 저장)",
     hold: false,
     hint: judgement.state,
+  };
+}
+
+/**
+ * 미탐지 한 건. 조리 용기가 없으므로 5단계 확률·위험도·경보를 만들지 않고,
+ * VLM이 적은 실제 장면 설명을 캡션으로 그대로 쓴다.
+ */
+export function mergeNoPot(judgement: VlmJudgement, heuristic: LiveAnalysis): LiveAnalysis {
+  const caption = noPotCaption(judgement);
+  return {
+    ...heuristic,
+    state: "S0",
+    risk: 0,
+    confidence: judgement.confidence,
+    probs: noPotProbs(),
+    evidence: judgement.evidence,
+    captionKo: caption.ko,
+    captionEn: caption.en,
+    potPresent: false,
+    basis: NO_POT_TEXT.basis,
+    hold: false,
+    hint: undefined,
+    embeddingTop: undefined,
+    similarities: undefined,
+  };
+}
+
+/**
+ * 다음 VLM 응답을 기다리는 동안(1초 틱) 직전 미탐지 판정을 이어 간다.
+ * 픽셀만 본 이 프레임이 낸 S0 문장 대신 직전 VLM이 본 장면 문장을 유지하고,
+ * 근거 줄에는 그 사실을 밝힌다.
+ */
+export function mergeNoPotHold(
+  heuristic: LiveAnalysis,
+  caption: { ko: string; en: string },
+): LiveAnalysis {
+  return {
+    ...heuristic,
+    state: "S0",
+    risk: 0,
+    probs: noPotProbs(),
+    captionKo: caption.ko,
+    captionEn: caption.en,
+    potPresent: false,
+    basis: `${NO_POT_TEXT.basis} · 다음 VLM 응답 전까지 직전 판정 유지(이 1초 프레임은 픽셀만 봄)`,
+    hold: false,
+    hint: undefined,
+    embeddingTop: undefined,
+    similarities: undefined,
   };
 }
 
@@ -285,6 +370,7 @@ export function mergeEmbedding(
     evidence: judgement.evidence,
     captionKo: judgement.captionKo,
     captionEn: judgement.captionEn,
+    potPresent: true,
     basis: classified.basis,
     hold: classified.hold,
     hint: judgement.state,
@@ -307,6 +393,7 @@ export function toLiveLog(entry: LiveEntry, id: string): SessionLog {
     captionKo: analysis.captionKo,
     captionEn: analysis.captionEn,
     evidence: analysis.evidence,
+    potPresent: analysis.potPresent ?? true,
     hold: analysis.hold,
     captionLatencyMs: entry.latencyMs,
     source: "live",

@@ -2,6 +2,7 @@
 
 import { STATE_ALERTS, STATES } from "@/lib/config";
 import { liveSourceLabel } from "@/lib/evidence";
+import { isNoPot } from "@/lib/potState";
 import { useSessionStore } from "@/store/session";
 
 import { StateIcon } from "./StateIcon";
@@ -20,6 +21,8 @@ export function AlertBanner() {
   const embeddingError = useSessionStore((s) => s.embeddingError);
 
   if (!latest) return null;
+  // 미탐지(냄비 화면 아님)에는 S0~S4 경고를 띄우지 않는다.
+  if (isNoPot(latest)) return null;
   const alert = STATE_ALERTS[latest.state];
   if (!alert) return null;
 

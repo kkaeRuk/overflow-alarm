@@ -83,6 +83,37 @@ function runMockTo(seconds: number) {
   for (let i = 0; i < seconds; i += 1) useSessionStore.getState().recordMockTick();
 }
 
+/** VLM이 '냄비가 보이지 않는다'고 답한 실시간 로그 한 줄. */
+function pushNoPotLog() {
+  const t = 4;
+  const probs = { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 };
+  const evidence = EVIDENCE_BY_STATE.S0;
+  const captionKo = "책상과 키보드가 보이며 냄비가 없습니다.";
+  const captionEn = "A desk and keyboard are visible; there is no pot.";
+  useSessionStore.getState().pushLiveLog(
+    {
+      id: "live-nopot",
+      t,
+      state: "S0",
+      stateHint: "S0",
+      risk: 0,
+      probs,
+      potPresent: false,
+      confidence: 0.8,
+      captionKo,
+      captionEn,
+      evidence,
+      hold: false,
+      captionLatencyMs: 1500,
+      source: "live",
+      analyzer: "vlm",
+      basis: "VLM이 ROI에서 조리 용기를 찾지 못함(pot_present=false) → 미탐지",
+    },
+    { t, state: "S0", risk: 0, probs, potPresent: false, hold: false },
+    { t, stateHint: "S0", evidence, captionKo, captionEn, confidence: 0.8, potPresent: false },
+  );
+}
+
 beforeEach(resetStore);
 
 describe("상태 배지", () => {
@@ -114,6 +145,68 @@ describe("상태 배지", () => {
     runMockTo(5);
     render(<StateBadge />);
     expect(screen.getByText("모의 데이터")).toBeTruthy();
+  });
+});
+
+describe("미탐지(냄비 화면 아님)", () => {
+  it("냄비가 없으면 상태 카드에 미탐지·냄비 화면 아님·할 일을 보여 주고 5단계 칩은 모두 끈다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushNoPotLog();
+    const { container } = render(<StateBadge />);
+
+    expect(screen.getAllByText("미탐지").length).toBeGreaterThan(0);
+    expect(screen.getByText("냄비 화면 아님")).toBeTruthy();
+    expect(screen.getByText(/냄비를 비춰 주세요/)).toBeTruthy();
+    expect(screen.getByText(/5단계 판정 없음/)).toBeTruthy();
+    expect(container.textContent).toContain("위험도");
+    // 5단계 레일에서 어느 단계도 활성이 아니다.
+    expect(container.querySelectorAll('[aria-current="true"]').length).toBe(0);
+    expect(container.textContent).toContain("판정 출처 · VLM");
+  });
+
+  it("상단 컴팩트 배지에도 미탐지와 보조 문구가 나온다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushNoPotLog();
+    render(<StateBadge compact />);
+    expect(screen.getByText("미탐지")).toBeTruthy();
+    expect(screen.getByText("냄비 화면 아님")).toBeTruthy();
+  });
+
+  it("미탐지는 S3·S4처럼 경고 띠를 띄우지 않는다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushNoPotLog();
+    const { container } = render(<AlertBanner />);
+    expect(container.querySelector("[role='alert']")).toBeNull();
+  });
+
+  it("캡션 로그는 VLM이 본 장면 문장을 그대로 보여 주고 5단계 확률은 감춘다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushNoPotLog();
+    const { container } = render(<CaptionLog />);
+
+    expect(container.textContent).toContain("책상과 키보드가 보이며 냄비가 없습니다.");
+    const row = container.querySelector("ul li button") as HTMLButtonElement;
+    fireEvent.click(row);
+
+    expect(container.textContent).toContain("냄비 화면 아님");
+    expect(container.textContent).toContain("5단계 판정을 하지 않았습니다");
+    expect(container.textContent).toContain("판정 미탐지");
+    expect(container.textContent).not.toContain("상태별 확률");
+  });
+
+  it("위험도 차트는 현재 값을 미탐지로 표시한다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushNoPotLog();
+    const { container } = render(<RiskChart />);
+    expect(container.textContent).toContain("미탐지");
+  });
+
+  it("모의·샘플의 S0(잔잔한 물)은 미탐지가 아니라 정상 S0로 남는다", () => {
+    runMockTo(5);
+    const { container } = render(<StateBadge />);
+    expect(screen.getAllByText("안전(잔잔)").length).toBeGreaterThan(0);
+    expect(container.textContent).not.toContain("미탐지");
+    expect(container.querySelectorAll('[aria-current="true"]').length).toBe(1);
   });
 });
 

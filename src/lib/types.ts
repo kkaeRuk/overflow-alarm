@@ -6,6 +6,19 @@
 export type StateCode = "S0" | "S1" | "S2" | "S3" | "S4";
 export type StateHint = StateCode | "UNKNOWN";
 /**
+ * 화면 표시 상태. 조리 5단계(S0~S4)와 별개로 `NONE`(미탐지)을 둔다
+ * (2026-11-30 사용자 요청: "냄비 화면이 아닌 것도 구분해 주라. 미탐지로").
+ */
+export type DisplayState = StateCode | "NONE";
+/**
+ * ROI 안에 조리 대상이 보이는지.
+ * - true: 냄비·프라이팬·주전자·뚝배기 등에서 무엇인가를 끓이거나 가열·조리하는 장면
+ *   (아직 잔잔한 S0도 포함)
+ * - false: 사람·책상·방·식탁·빈 그릇·일반 배경처럼 조리 장면이 아님 → 화면 표시 `미탐지`
+ * 값이 없는 예전 데이터는 '탐지됨'으로 읽는다(`lib/potState.ts`의 `isNoPot`).
+ */
+export type PotPresent = boolean;
+/**
  * 상단 모드 탭. `receive`는 분석 화면이 아니라 다른 폰에서 보낸 원격 알림을 받는
  * 수신 화면이다(2026-11-29 추가).
  */
@@ -47,6 +60,8 @@ export interface Caption {
   captionEn: string;
   captionKo: string;
   confidence: number;
+  /** ROI에 조리 용기가 없으면 false(표시는 미탐지). 없으면 탐지된 것으로 본다. */
+  potPresent?: PotPresent;
 }
 
 /** 판정 1건. probs는 S0~S4 확률 분포(합 1). */
@@ -55,6 +70,8 @@ export interface Judgement {
   state: StateCode;
   risk: number;
   probs: Record<StateCode, number>;
+  /** false면 미탐지: 위험도 0, 5단계 확률 없음. 없으면 탐지된 것으로 본다. */
+  potPresent?: PotPresent;
   /** VLM 힌트와 임베딩 판정이 달라 '판정 보류'인 순간 */
   hold: boolean;
   /** 임베딩 판정일 때만: 5개 상태별 코사인 유사도 */
@@ -83,6 +100,8 @@ export interface SessionLog {
   captionKo: string;
   captionEn: string;
   evidence: Evidence;
+  /** false면 미탐지(냄비 화면 아님). 없으면 탐지된 것으로 본다. */
+  potPresent?: PotPresent;
   hold: boolean;
   captionLatencyMs: number | null;
   source: "mock" | "live";

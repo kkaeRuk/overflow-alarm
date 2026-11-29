@@ -470,6 +470,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
               state: lastLog.state,
               risk: lastLog.risk,
               probs: lastLog.probs,
+              potPresent: lastLog.potPresent ?? true,
               hold: lastLog.hold,
               similarities: lastLog.similarities,
               hint: lastLog.stateHint === "UNKNOWN" ? undefined : lastLog.stateHint,
@@ -483,6 +484,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
               captionKo: lastLog.captionKo,
               captionEn: lastLog.captionEn,
               confidence: lastLog.confidence,
+              potPresent: lastLog.potPresent ?? true,
             }
           : null,
       };

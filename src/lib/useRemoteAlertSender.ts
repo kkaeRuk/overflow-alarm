@@ -18,6 +18,7 @@ import {
   shouldSendAlert,
 } from "@/lib/remoteAlert";
 import type { RemoteSendStatus, StateCode } from "@/lib/types";
+import { isNoPot } from "@/lib/potState";
 import { useSessionStore } from "@/store/session";
 
 type SetStatus = (status: RemoteSendStatus) => void;
@@ -78,6 +79,12 @@ export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAle
       return;
     }
     if (mode === "receive") return;
+    // 미탐지(냄비 화면 아님)에는 5단계 판정이 없으므로 알림을 보내지 않고,
+    // 직전 단계도 잊어 냄비가 다시 잡혔을 때 같은 단계라도 새 변경으로 보게 한다.
+    if (isNoPot(latest)) {
+      lastSent.current = null;
+      return;
+    }
     if (!remote.enabled) return;
 
     const room = normalizeRoomCode(remote.room);

@@ -43,6 +43,9 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 - 추가(2026-11-29): 공기계→다른 폰 원격 알림(`ntfy.sh`)과 `수신` 탭. 모드 탭이 5개
   (모의·샘플·파일·웹캠·수신)가 되었고, 분석 화면 위에 컴팩트 원격 알림 바가 늘 보인다.
   송신은 모드와 무관하게 판정 단계가 바뀔 때 자동, 수신은 `EventSource(.../sse)`.
+- 추가(2026-11-30): ROI가 냄비 화면이 아닐 때 **`미탐지`** 상태. VLM 응답의 `pot_present`가
+  false이면 5단계·임베딩 판정을 돌리지 않고 회색 중립 배지(`미탐지`/`냄비 화면 아님`)로 보여 주며,
+  위험도 0·경보·원격 알림 없음. 휴리스틱은 화면이 거의 검은 경우만 미탐지다. 모의·샘플의 S0는 그대로 S0.
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도
@@ -68,6 +71,7 @@ src/lib/embeddingClassifier.ts  코사인·softmax·판정 보류·프로토타�
 src/lib/roi.ts            정규화 ROI 이동·크기 조절·정규화
 src/lib/videoLayout.ts    영상 칸 비율·회전 후 영상 사각형·포인터→영상 좌표 계산(순수 함수)
 src/lib/evidence.ts       evidence 필드의 한국어 라벨
+src/lib/potState.ts       미탐지 판정 도우미(isNoPot·확률 0·미탐지 캡션)
 src/store/session.ts      zustand: 모드·ROI·로그·차트·설정
 ```
 

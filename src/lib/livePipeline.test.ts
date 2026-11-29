@@ -66,6 +66,18 @@ const JUDGEMENT: VlmJudgement = {
   captionKo: "거품이 테두리까지 차올랐다.",
   captionEn: "Foam has climbed to the rim.",
   evidence: EVIDENCE_BY_STATE.S3,
+  potPresent: true,
+};
+
+/** VLM이 '냄비가 보이지 않는다'고 답한 경우. */
+const NO_POT_JUDGEMENT: VlmJudgement = {
+  state: "S0",
+  risk: 0,
+  confidence: 0.8,
+  captionKo: "책상과 키보드가 보이며 냄비가 없습니다.",
+  captionEn: "A desk and keyboard are visible; there is no pot.",
+  evidence: EVIDENCE_BY_STATE.S0,
+  potPresent: false,
 };
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -330,6 +342,51 @@ describe("실시간 분석 파이프라인", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].source).toBe("heuristic");
     expect(requestEmbedding).not.toHaveBeenCalled();
+  });
+
+  it("VLM이 냄비를 못 찾으면 미탐지 한 건만 남기고 임베딩 판정을 돌리지 않는다", async () => {
+    const { pipeline, entries, requestEmbedding } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      request: async () => NO_POT_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries).toHaveLength(2);
+    const entry = entries[1];
+    expect(entry.source).toBe("vlm");
+    expect(entry.analysis.potPresent).toBe(false);
+    expect(entry.analysis.risk).toBe(0);
+    expect(entry.analysis.probs).toEqual({ S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 });
+    // VLM이 실제로 본 장면 설명을 그대로 캡션으로 남긴다.
+    expect(entry.analysis.captionKo).toBe(NO_POT_JUDGEMENT.captionKo);
+    expect(entry.analysis.basis).toContain("미탐지");
+    // 5단계 분류(프로토타입·캡션 임베딩)를 부르지 않는다.
+    expect(requestEmbedding).not.toHaveBeenCalled();
+
+    const log = toLiveLog(entry, "live-2-0");
+    expect(log.potPresent).toBe(false);
+  });
+
+  it("미탐지 뒤 다음 VLM 응답 전까지 1초 휴리스틱 항목도 미탐지로 이어 준다", async () => {
+    const { pipeline, entries, advance } = build({
+      vlm: CONFIG,
+      request: async () => NO_POT_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(1000);
+    await pipeline.tick(); // 2.5초 간격이라 VLM은 아직 부르지 않고 휴리스틱만 남는다
+    await flush();
+
+    expect(entries).toHaveLength(3);
+    const held = entries[2];
+    expect(held.source).toBe("heuristic");
+    expect(held.analysis.potPresent).toBe(false);
+    expect(held.analysis.risk).toBe(0);
+    expect(held.analysis.captionKo).toBe(NO_POT_JUDGEMENT.captionKo);
+    expect(held.analysis.basis).toContain("직전 판정 유지");
   });
 
   it("영상 재생 위치를 주면 t가 그 위치를 따른다(탐색 바와 같은 축)", async () => {

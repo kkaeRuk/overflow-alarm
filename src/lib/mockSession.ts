@@ -177,6 +177,8 @@ export function buildFrameForState(t: number, state: StateCode, options: FrameOp
     captionKo: options.captionKo ?? CAPTION_KO_BY_STATE[state],
     captionEn: options.captionEn ?? CAPTION_EN_BY_STATE[state],
     confidence: mockConfidenceAt(t),
+    // 모의·샘플 타임라인은 냄비(조리 용기) 안을 비추는 장면이다. S0도 '잔잔한 물'이지 미탐지가 아니다.
+    potPresent: true,
   };
 
   const judgement: Judgement = {
@@ -185,6 +187,7 @@ export function buildFrameForState(t: number, state: StateCode, options: FrameOp
     risk,
     probs: PROBS_BY_STATE[state],
     hold: false,
+    potPresent: true,
   };
 
   return {
@@ -202,6 +205,7 @@ export function buildFrameForState(t: number, state: StateCode, options: FrameOp
       captionKo: caption.captionKo,
       captionEn: caption.captionEn,
       evidence: caption.evidence,
+      potPresent: true,
       hold: judgement.hold,
       captionLatencyMs: mockLatencyAt(t),
       source: options.source ?? "mock",
@@ -219,6 +223,7 @@ export function mockCaptionAt(t: number): Caption {
     captionEn: text.en,
     captionKo: text.ko,
     confidence: mockConfidenceAt(t),
+    potPresent: true,
   };
 }
 
@@ -230,6 +235,7 @@ export function mockJudgementAt(t: number): Judgement {
     risk: mockRiskAt(t),
     probs: PROBS_BY_STATE[state],
     hold: false,
+    potPresent: true,
   };
 }
 

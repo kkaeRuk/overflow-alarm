@@ -125,11 +125,21 @@ describe("오프라인 휴리스틱 판정", () => {
     expect(analysis.state).toBe("S0");
   });
 
-  it("거의 검은 화면은 요리 판정 대신 카메라 확인을 안내한다", () => {
+  it("거의 검은 화면은 요리 판정 대신 카메라 확인을 안내하고 미탐지로 둔다", () => {
     const analyzer = new HeuristicAnalyzer();
     const analysis = feed(analyzer, () => makeFrame(0), 3);
     expect(analysis.state).toBe("S0");
     expect(analysis.captionKo).toContain("거의 검");
+    expect(analysis.potPresent).toBe(false);
+    expect(analysis.risk).toBe(0);
+    expect(analysis.probs.S0).toBe(0);
+  });
+
+  it("화면이 보이면 미탐지가 아니라 5단계 판정으로 둔다", () => {
+    const analyzer = new HeuristicAnalyzer();
+    const analysis = feed(analyzer, () => makeFrame(120), 2);
+    expect(analysis.potPresent).toBe(true);
+    expect(analysis.state).toBe("S0");
   });
 
   it("한 번의 튐으로는 단계를 바꾸지 않는다(히스테리시스)", () => {

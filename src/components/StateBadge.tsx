@@ -1,7 +1,8 @@
 "use client";
 
-import { APP, STATES, STATE_ORDER } from "@/lib/config";
+import { APP, NO_POT, NO_POT_TEXT, STATES, STATE_ORDER } from "@/lib/config";
 import { liveSourceLabel } from "@/lib/evidence";
+import { isNoPot } from "@/lib/potState";
 import { formatPercent } from "@/lib/util";
 import { useSessionStore } from "@/store/session";
 
@@ -52,18 +53,25 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
     );
   }
 
-  const meta = STATES[latest.state];
+  const meta = isNoPot(latest) ? NO_POT : STATES[latest.state];
+  const noPot = isNoPot(latest);
   const confidence = caption?.confidence ?? 0;
 
   if (compact) {
     return (
       <span
         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${meta.chipClass}`}
-        aria-label={`현재 상태 ${meta.labelKo} (${meta.code}), 위험도 ${latest.risk}`}
+        aria-label={
+          noPot
+            ? `현재 상태 ${NO_POT.labelKo} — ${NO_POT.subLabelKo}. 5단계 판정 없음`
+            : `현재 상태 ${meta.labelKo} (${meta.code}), 위험도 ${latest.risk}`
+        }
       >
         <StateIcon name={meta.icon} className="h-4 w-4" />
         {meta.labelKo}
-        <span className="font-mono text-[10px] opacity-70">{meta.code}</span>
+        <span className="text-[10px] font-normal opacity-80">
+          {noPot ? NO_POT.subLabelKo : meta.code}
+        </span>
       </span>
     );
   }
@@ -81,6 +89,11 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <h2 className="text-xl font-bold leading-tight">{meta.labelKo}</h2>
             <span className="font-mono text-xs font-semibold text-slate-500">{meta.code}</span>
+            {noPot ? (
+              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                {NO_POT.subLabelKo}
+              </span>
+            ) : null}
             <span className="text-xs text-slate-500">지금 할 일 · {meta.actionKo}</span>
           </div>
 
@@ -91,10 +104,14 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             </div>
             <div className="flex items-center gap-1">
               <dt className="text-slate-500">위험도</dt>
-              <dd className="font-semibold text-slate-800">{latest.risk}</dd>
+              <dd className="font-semibold text-slate-800">{noPot ? "—" : latest.risk}</dd>
             </div>
             <div>
-              {latest.hold ? (
+              {noPot ? (
+                <span className="rounded border border-dashed border-slate-400 bg-slate-50 px-1.5 py-0.5 font-semibold text-slate-600">
+                  5단계 판정 없음 (미탐지)
+                </span>
+              ) : latest.hold ? (
                 <span className="rounded border border-dashed border-amber-500 bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">
                   판정 보류 (캡션·임베딩 불일치
                   {latest.hint
@@ -126,6 +143,10 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
               </span>
             ) : null}
           </dl>
+
+          {noPot ? (
+            <p className="mt-1.5 text-[11px] leading-snug text-slate-500">{NO_POT_TEXT.hint}</p>
+          ) : null}
         </div>
       </div>
 
@@ -133,7 +154,7 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
       <ol className="mt-3 grid grid-cols-5 gap-1">
         {STATE_ORDER.map((code) => {
           const s = STATES[code];
-          const active = latest.state === code;
+          const active = !noPot && latest.state === code;
           return (
             <li
               key={code}
@@ -144,7 +165,7 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             >
               <StateIcon name={s.icon} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{s.labelKo}</span>
-              {simulated ? null : (
+              {simulated || noPot ? null : (
                 <span className="ml-auto font-mono text-[9px] font-normal opacity-80">
                   {Math.round((latest.probs[code] ?? 0) * 100)}%
                 </span>
@@ -155,7 +176,7 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
       </ol>
 
       {/* 임베딩 판정일 때는 5개 상태별 코사인 유사도도 함께 남긴다(판정 근거). */}
-      {latest.similarities ? (
+      {!noPot && latest.similarities ? (
         <p className="mt-1.5 font-mono text-[10px] leading-snug text-slate-500">
           임베딩 유사도{" "}
           {STATE_ORDER.map((code) => `${code} ${latest.similarities![code].toFixed(3)}`).join(" · ")}

@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  VLM_PROMPT,
   buildGeminiRequest,
   buildOpenAiRequest,
   defaultModel,
   loadVlmConfig,
+  parsePotPresent,
   parseVlmJudgement,
   requestVlm,
   saveVlmConfig,
@@ -105,6 +107,60 @@ describe("응답 해석", () => {
     expect(judgement.evidence.foamHeight).toBe("near_rim");
     expect(judgement.evidence.spill.present).toBe(true);
     expect(judgement.risk).toBe(90); // 상태 기본 위험도
+  });
+});
+
+describe("냄비 유무(pot_present)", () => {
+  it("프롬프트가 조리 용기 기준과 미탐지 기준을 밝힌다", () => {
+    expect(VLM_PROMPT).toContain("pot_present");
+    for (const word of ["냄비", "프라이팬", "주전자", "뚝배기"]) {
+      expect(VLM_PROMPT).toContain(word);
+    }
+    expect(VLM_PROMPT).toContain("사람");
+    expect(VLM_PROMPT).toContain("책상");
+    // 아직 끓기 전(S0)의 냄비 내부도 조리 장면(true)이라는 기준이 들어 있다.
+    expect(VLM_PROMPT).toContain("잔잔");
+    expect(VLM_PROMPT).toContain("S0");
+  });
+
+  it("pot_present=false면 미탐지로 읽고 위험도를 0으로 둔다", () => {
+    const judgement = parseVlmJudgement(
+      JSON.stringify({
+        pot_present: false,
+        state: "S0",
+        risk: 92,
+        confidence: 0.8,
+        caption_ko: "책상과 키보드가 보이며 냄비가 없습니다.",
+        caption_en: "A desk and keyboard are visible; there is no pot.",
+      }),
+    );
+    expect(judgement.potPresent).toBe(false);
+    expect(judgement.risk).toBe(0);
+    expect(judgement.captionKo).toBe("책상과 키보드가 보이며 냄비가 없습니다.");
+    expect(judgement.state).toBe("S0");
+  });
+
+  it("상태가 없어도 pot_present=false면 S0로 둔다(미탐지 표시는 pot_present가 결정)", () => {
+    const judgement = parseVlmJudgement(
+      JSON.stringify({ pot_present: false, caption_ko: "빈 식탁이 보입니다." }),
+    );
+    expect(judgement.potPresent).toBe(false);
+    expect(judgement.state).toBe("S0");
+    expect(judgement.risk).toBe(0);
+  });
+
+  it("문자열 \"false\"와 cooking_target_present 별칭도 읽는다", () => {
+    expect(parsePotPresent("false")).toBe(false);
+    expect(parsePotPresent("true")).toBe(true);
+    expect(parsePotPresent(undefined)).toBeUndefined();
+    const judgement = parseVlmJudgement(
+      JSON.stringify({ cooking_target_present: "false", caption_ko: "사람만 보입니다." }),
+    );
+    expect(judgement.potPresent).toBe(false);
+  });
+
+  it("키가 없으면 예전 응답 그대로 조리 장면(true)으로 본다", () => {
+    expect(parseVlmJudgement(JSON_REPLY).potPresent).toBe(true);
   });
 });
 

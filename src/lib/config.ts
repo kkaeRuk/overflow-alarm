@@ -261,6 +261,48 @@ export const STATES: Record<StateCode, StateMeta> = {
 
 export const STATE_ORDER: StateCode[] = ["S0", "S1", "S2", "S3", "S4"];
 
+/**
+ * 조리 용기가 보이지 않을 때의 표시 상태(`미탐지`).
+ * S0~S4 다섯 단계와 별개이며, 5단계 칩은 모두 비활성으로 둔다
+ * (2026-11-30 사용자 요청: "냄비 화면이 아닌 것도 구분해 주라. 미탐지로").
+ * 색은 중립 회색 하나만 쓰고, 아이콘(돋보기)과 글자(미탐지)를 함께 붙여 색만으로 구분하지 않는다.
+ */
+export interface NoPotMeta {
+  code: "NONE";
+  labelKo: string;
+  /** 배지 옆 보조 문구(왜 5단계가 아닌지) */
+  subLabelKo: string;
+  actionKo: string;
+  icon: "search";
+  chipClass: string;
+  dotClass: string;
+  barColor: string;
+}
+
+export const NO_POT: NoPotMeta = {
+  code: "NONE",
+  labelKo: "미탐지",
+  subLabelKo: "냄비 화면 아님",
+  actionKo: "냄비를 비춰 주세요",
+  icon: "search",
+  chipClass: "bg-slate-100 text-slate-700 ring-1 ring-slate-300",
+  dotClass: "bg-slate-400",
+  barColor: "#94a3b8",
+};
+
+/** 미탐지 상태에서 화면·로그가 쓰는 문구. 냄비가 없을 때는 5단계 판정을 하지 않는다. */
+export const NO_POT_TEXT = {
+  /** 배지 아래·근거 자리에 남기는 한 줄 */
+  hint: "조리 용기(냄비·프라이팬·주전자·뚝배기)가 보이지 않아 5단계 판정을 하지 않았습니다.",
+  /** VLM이 pot_present=false일 때 캡션이 비어 있을 경우의 대체 문장 */
+  captionKo: "냄비나 프라이팬이 보이지 않습니다. 화면에 냄비를 비춰 주세요.",
+  captionEn: "No pot or pan is visible. Please point the camera at the pot.",
+  /** 로그를 펼쳤을 때 판정 근거 줄 */
+  basis: "VLM이 ROI에서 조리 용기를 찾지 못함(pot_present=false) → 미탐지",
+  /** 휴리스틱이 화면을 거의 못 볼 때(암흑·렌즈 가림)의 근거 줄 */
+  darkBasis: "ROI 평균 밝기가 거의 0 → 영상 없음으로 보고 미탐지 처리",
+} as const;
+
 /** 단계별 화면 경고 문구. 기준선 설정과 무관하게 '지금 할 일'을 한 줄로 알린다. */
 export const STATE_ALERTS: Partial<Record<StateCode, { title: string; detail: string }>> = {
   S3: {

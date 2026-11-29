@@ -16,6 +16,7 @@ import {
 } from "@/lib/config";
 import { liveSourceLabel } from "@/lib/evidence";
 import { grabFrame, startFrameSampler, type SampledFrame } from "@/lib/frame";
+import { isNoPot } from "@/lib/potState";
 import { LivePipeline, toLiveLog, activeEmbedding } from "@/lib/livePipeline";
 import { analysisToFrames } from "@/lib/liveAnalyzer";
 import {
@@ -116,6 +117,7 @@ export function VideoCanvas() {
   const pauseMock = useSessionStore((s) => s.pauseMock);
   const resetMock = useSessionStore((s) => s.resetMock);
   const latestCaption = useSessionStore((s) => s.latestCaption);
+  const latest = useSessionStore((s) => s.latest);
   const logs = useSessionStore((s) => s.logs);
   const viewRotation = useSessionStore((s) => s.viewRotation);
   const rotateView = useSessionStore((s) => s.rotateView);
@@ -1153,6 +1155,11 @@ export function VideoCanvas() {
             </span>
           ) : null}
         </div>
+        {!simulated && latest && isNoPot(latest) ? (
+          <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
+            미탐지 · 냄비 화면 아님 · 5단계 판정 없음
+          </p>
+        ) : null}
         <p className="mt-0.5 text-sm text-slate-800">
           {simulated
             ? (latestCaption?.captionKo ?? "아직 캡션이 없습니다.")

@@ -1,6 +1,6 @@
 import type { StateMeta } from "@/lib/config";
 
-type IconName = StateMeta["icon"] | "pending" | "gear";
+type IconName = StateMeta["icon"] | "pending" | "gear" | "search";
 
 export function StateIcon({
   name,
@@ -74,6 +74,17 @@ export function StateIcon({
         <path d="M8.5 13.6c2 0 2-2.6 4-2.6s2 2.6 4 2.6" />
         <path d="M10 9.4c1.5 0 1.5-2.4 3-2.4s1.5 2.4 3 2.4" />
         <path d="M5 20.5h14" />
+      </svg>
+    );
+  }
+
+  if (name === "search") {
+    // 미탐지: 돋보기 — "냄비를 찾지 못했다"를 색이 아니라 그림으로도 보여 준다.
+    return (
+      <svg {...common}>
+        {title ? <title>{title}</title> : null}
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="M15.2 15.2L21 21" />
       </svg>
     );
   }

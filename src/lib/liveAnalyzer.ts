@@ -15,6 +15,7 @@ import {
   HEURISTIC_RISK,
   HYSTERESIS_SEC,
   MOCK_RISK_CENTER,
+  NO_POT_TEXT,
   STATE_ORDER,
 } from "./config";
 import { EVIDENCE_BY_STATE } from "./mockSession";
@@ -49,6 +50,11 @@ export interface LiveAnalysis {
   evidence: Evidence;
   captionKo: string;
   captionEn: string;
+  /**
+   * false면 미탐지(ROI에 조리 장면이 없음). 휴리스틱은 화면이 거의 검은 경우만
+   * false로 두고, 사물 구분은 VLM(pot_present)이 맡는다.
+   */
+  potPresent?: boolean;
   metrics: LiveMetrics;
   /** 판정을 이끈 한 줄 근거(로그 펼침에 그대로 보여 준다) */
   basis: string;
@@ -298,12 +304,16 @@ export class HeuristicAnalyzer {
 
     return {
       state,
-      risk: riskFor(state, smoothed),
+      // 미탐지(화면 없음)면 위험도 0 — 위험도 수치를 만들어 내지 않는다.
+      risk: nearBlack ? 0 : riskFor(state, smoothed),
       confidence: Number(confidence.toFixed(2)),
-      probs: probsFromState(state, confidence),
+      probs: nearBlack ? { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 } : probsFromState(state, confidence),
       evidence: evidenceFromMetrics(metricsOut, state),
       captionKo: caption.ko,
       captionEn: caption.en,
+      // 픽셀 휴리스틱은 사물을 의미로 구분하지 못한다. 거의 검은 화면(렌즈 가림·조명 꺼짐)만
+      // '조리 장면이 아님'으로 보고 미탐지 처리하고, 사람·책상 같은 장면 구분은 VLM이 맡는다.
+      potPresent: !nearBlack,
       hold: false,
       metrics: {
         meanLum: Number(metricsOut.meanLum.toFixed(1)),
@@ -348,7 +358,7 @@ function decideState(
   peakBright: number,
 ): { raw: StateCode; basis: string; nearBlack: boolean } {
   if (metrics.meanLum <= HEURISTIC.nearBlackLum) {
-    return { raw: "S0", basis: "ROI 평균 밝기가 거의 0입니다(카메라 가림 의심)", nearBlack: true };
+    return { raw: "S0", basis: NO_POT_TEXT.darkBasis, nearBlack: true };
   }
 
   if (
@@ -431,6 +441,7 @@ export function analysisToFrames(analysis: LiveAnalysis, t: number) {
       state: analysis.state,
       risk: analysis.risk,
       probs: analysis.probs,
+      potPresent: analysis.potPresent ?? true,
       hold: analysis.hold,
       similarities: analysis.similarities,
       hint: analysis.hint,
@@ -442,6 +453,7 @@ export function analysisToFrames(analysis: LiveAnalysis, t: number) {
       captionKo: analysis.captionKo,
       captionEn: analysis.captionEn,
       confidence: analysis.confidence,
+      potPresent: analysis.potPresent ?? true,
     },
   };
 }

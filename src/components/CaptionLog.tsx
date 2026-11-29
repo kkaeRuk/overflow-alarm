@@ -3,8 +3,9 @@
 
 import { useState } from "react";
 
-import { STATE_ORDER, STATES } from "@/lib/config";
+import { NO_POT, NO_POT_TEXT, STATE_ORDER, STATES } from "@/lib/config";
 import { describeEvidence, liveSourceLabel } from "@/lib/evidence";
+import { isNoPot } from "@/lib/potState";
 import { formatClock, formatLatency } from "@/lib/util";
 import { useSessionStore } from "@/store/session";
 
@@ -57,7 +58,8 @@ export function CaptionLog() {
       ) : (
         <ul className="max-h-[42vh] min-h-0 divide-y divide-slate-100 overflow-y-auto">
           {rows.map((log) => {
-            const meta = STATES[log.state];
+            const noPot = isNoPot(log);
+            const meta = noPot ? NO_POT : STATES[log.state];
             const expanded = expandedId === log.id;
             return (
               <li key={log.id}>
@@ -98,6 +100,11 @@ export function CaptionLog() {
                         보류
                       </span>
                     ) : null}
+                    {noPot ? (
+                      <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">
+                        {NO_POT.subLabelKo}
+                      </span>
+                    ) : null}
                     <span className="ml-auto font-mono text-[10px] text-slate-400">
                       {formatLatency(log.captionLatencyMs)}
                     </span>
@@ -110,6 +117,12 @@ export function CaptionLog() {
                       <p className="font-mono text-[10px] leading-snug text-slate-500">
                         {log.captionEn}
                       </p>
+                      {noPot ? (
+                        <p className="mt-1.5 rounded bg-white px-2 py-1 text-[10px] leading-snug text-slate-600">
+                          {NO_POT_TEXT.hint}
+                        </p>
+                      ) : (
+                      <>
                       <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5">
                         {describeEvidence(log.evidence).map((item) => (
                           <div key={item.label} className="flex justify-between gap-2 text-[10px]">
@@ -167,9 +180,13 @@ export function CaptionLog() {
                           </p>
                         ) : null}
                       </div>
+                      </>
+                      )}
 
                       <p className="mt-1.5 text-[10px] text-slate-500">
-                        위험도 {log.risk} · 판정 {log.state} ·{" "}
+                        {noPot
+                          ? "위험도 — · 판정 미탐지 · "
+                          : `위험도 ${log.risk} · 판정 ${log.state} · `}
                         {log.source === "mock"
                           ? "모의 데이터"
                           : `실시간 · ${liveSourceLabel(log.analyzer ?? null, { hasKey, vlmError, embeddingError })}`}

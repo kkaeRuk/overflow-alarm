@@ -12,7 +12,8 @@ import {
   YAxis,
 } from "recharts";
 
-import { STATES } from "@/lib/config";
+import { NO_POT, STATES } from "@/lib/config";
+import { isNoPot } from "@/lib/potState";
 import { useSessionStore } from "@/store/session";
 
 /** 위험도 타임라인. 기준선 2개(주의/위험)와 마지막 값을 함께 보여 준다. */
@@ -36,9 +37,11 @@ export function RiskChart() {
   }, [riskSeries, settings.chartWindowSec]);
 
   const lastPoint = data.length ? data[data.length - 1] : null;
+  const noPot = isNoPot(latest);
   const currentRisk = latest?.risk ?? null;
-  const lineColor =
-    currentRisk === null
+  const lineColor = noPot
+    ? NO_POT.barColor
+    : currentRisk === null
       ? "#475569"
       : currentRisk >= settings.danger
         ? "#dc2626"
@@ -57,10 +60,14 @@ export function RiskChart() {
             <>
               <span
                 aria-hidden
-                className={`h-2.5 w-2.5 rounded-full ${STATES[latest.state].dotClass}`}
+                className={`h-2.5 w-2.5 rounded-full ${
+                  noPot ? NO_POT.dotClass : STATES[latest.state].dotClass
+                }`}
               />
               <span className="text-slate-500">현재</span>
-              <span className="font-bold tabular-nums text-slate-800">{latest.risk}</span>
+              <span className="font-bold tabular-nums text-slate-800">
+                {noPot ? NO_POT.labelKo : latest.risk}
+              </span>
             </>
           ) : (
             <span className="text-slate-400">데이터 없음</span>
@@ -139,7 +146,8 @@ export function RiskChart() {
 
       <p className="mt-1 text-[10px] text-slate-400">
         모의 세션·샘플의 값은 모의 데이터입니다. 웹캠·파일은 1초마다 휴리스틱(또는 VLM)이 매긴
-        위험도이고, 정확도·지연은 아직 측정하지 않았습니다.
+        위험도이고, 정확도·지연은 아직 측정하지 않았습니다. 냄비가 보이지 않는 순간(미탐지)은
+        위험도 0으로 그립니다.
       </p>
     </section>
   );
