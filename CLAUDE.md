@@ -66,6 +66,7 @@ src/lib/vlmClient.ts      OpenAI/Gemini 직접 호출, 응답 JSON 파싱, local
 src/lib/embeddingClient.ts      임베딩 API 호출(text-embedding-3-small / text-embedding-004)
 src/lib/embeddingClassifier.ts  코사인·softmax·판정 보류·프로토타입 임베딩 캐시
 src/lib/roi.ts            정규화 ROI 이동·크기 조절·정규화
+src/lib/videoLayout.ts    영상 칸 비율·회전 후 영상 사각형·포인터→영상 좌표 계산(순수 함수)
 src/lib/evidence.ts       evidence 필드의 한국어 라벨
 src/store/session.ts      zustand: 모드·ROI·로그·차트·설정
 ```

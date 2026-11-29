@@ -9,6 +9,7 @@ import {
   MOCK_VIDEO,
   PLAYBACK,
   SAMPLES,
+  STAGE_MAX_HEIGHT_VH,
   WEBCAM_CONSTRAINTS,
   findSample,
   publicAssetPath,
@@ -25,6 +26,12 @@ import {
   type CornerHandle,
 } from "@/lib/roi";
 import { clamp, formatClock, formatLatency } from "@/lib/util";
+import {
+  displayAspect,
+  fitVideoBox,
+  normalizedFromScreenOffset,
+  type Size,
+} from "@/lib/videoLayout";
 import { useSessionStore } from "@/store/session";
 
 type DragState =
@@ -131,6 +138,8 @@ export function VideoCanvas() {
   const pipelineRef = useRef<LivePipeline | null>(null);
 
   const [box, setBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
+  // 영상 원본 크기(videoWidth × videoHeight). 회전한 칸의 비율을 이 값에서 계산한다.
+  const [intrinsic, setIntrinsic] = useState<Size>({ width: 0, height: 0 });
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const fileUrlRef = useRef<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -158,7 +167,10 @@ export function VideoCanvas() {
   // 모의 판정이 흐르는 경우: 모의 모드 전체, 그리고 타임라인 데모로 보는 샘플 클립.
   const sampleSimulated = mode === "sample" && !sampleLive && Boolean(sample?.timeline);
   const simulated = mode === "mock" || sampleSimulated;
-  const rotated = viewRotation % 180 !== 0;
+  // 칸의 비율은 화면에 보이는 방향의 실제 영상 비율을 따른다(90°·270°에서는 뒤집힌다).
+  const stageAspect = displayAspect(intrinsic, viewRotation);
+  // 세로로 긴 칸(세로 영상·90° 회전)은 한 화면에 들어오도록 높이를 묶고, 비율이 깨지지 않게 폭도 함께 묶는다.
+  const capStageHeight = stageAspect <= 1;
   // 실시간 분석이 돌아야 하는 상태: 웹캠이 열려 있거나, 파일·샘플 실시간 영상이 재생 중일 때.
   const liveRunning =
     mode === "webcam"
@@ -182,29 +194,52 @@ export function VideoCanvas() {
   );
 
   /**
+   * 영상 원본 크기를 상태로 옮긴다. 웹캠은 스트림이 붙은 뒤에야 videoWidth가 채워지고
+   * 후면/전면을 바꾸면 해상도가 달라질 수 있어, 메타데이터·재생 준비·`resize` 이벤트에서 다시 읽는다.
+   */
+  const readIntrinsic = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (width <= 0 || height <= 0) return;
+    setIntrinsic((prev) =>
+      prev.width === width && prev.height === height ? prev : { width, height },
+    );
+  }, []);
+
+  /**
    * object-contain으로 그려지는 실제 영상 사각형을 계산한다(레터박스 보정).
-   * 90°·270°로 돌리면 화면에 보이는 가로·세로가 뒤바뀌므로, 회전 후 사각형이
-   * 컨테이너에 꽉 차도록 맞춘 뒤 그 사각형을 제자리에서 돌린다.
+   * 90°·270°로 돌리면 화면에 보이는 가로·세로가 뒤바뀌므로, 회전 후 외곽이
+   * 칸에 꽉 차도록 맞춘 뒤 그 사각형을 제자리에서 돌린다.
    */
   const measure = useCallback(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
-    const cw = wrap.clientWidth;
-    const ch = wrap.clientHeight;
+    setBox(
+      fitVideoBox(
+        { width: wrap.clientWidth, height: wrap.clientHeight },
+        intrinsic,
+        viewRotation,
+      ),
+    );
+  }, [intrinsic, viewRotation]);
+
+  // 영상 원본 크기가 바뀌면(웹캠 메타데이터·카메라 전환) 칸 비율과 사각형을 다시 맞춘다.
+  useEffect(() => {
     const video = videoRef.current;
-    const vw = video && video.videoWidth ? video.videoWidth : 16;
-    const vh = video && video.videoHeight ? video.videoHeight : 9;
-    const turned = viewRotation % 180 !== 0;
-    const scale = turned ? Math.min(cw / vh, ch / vw) : Math.min(cw / vw, ch / vh);
-    const width = Math.round(vw * scale);
-    const height = Math.round(vh * scale);
-    setBox({
-      left: Math.round((cw - width) / 2),
-      top: Math.round((ch - height) / 2),
-      width,
-      height,
-    });
-  }, [viewRotation]);
+    if (!video) return;
+    readIntrinsic();
+    const handler = () => readIntrinsic();
+    video.addEventListener("loadedmetadata", handler);
+    video.addEventListener("loadeddata", handler);
+    video.addEventListener("resize", handler);
+    return () => {
+      video.removeEventListener("loadedmetadata", handler);
+      video.removeEventListener("loadeddata", handler);
+      video.removeEventListener("resize", handler);
+    };
+  }, [readIntrinsic, videoSrc, mode]);
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -269,10 +304,11 @@ export function VideoCanvas() {
     const video = videoRef.current;
     if (!video || !videoSrc) return;
     if (video.readyState >= 1) {
+      readIntrinsic();
       setVideoReady(true);
       measure();
     }
-  }, [videoSrc, measure, setVideoReady]);
+  }, [videoSrc, measure, readIntrinsic, setVideoReady]);
 
   // 샘플·파일: 준비되면 자동 재생(무음이라 브라우저가 허용)
   useEffect(() => {
@@ -488,34 +524,19 @@ export function VideoCanvas() {
     const overlay = overlayRef.current;
     if (!overlay) return { x: 0, y: 0 };
     const rect = overlay.getBoundingClientRect();
-    const localW = overlay.offsetWidth;
-    const localH = overlay.offsetHeight;
-
-    // 아직 크기를 재지 못한 경우(또는 회전이 없는 단순 사각형)에는 화면 사각형으로 계산한다.
-    if (!localW || !localH) {
-      if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
-      return {
-        x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
-        y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
-      };
-    }
+    if (!rect.width || !rect.height) return { x: 0, y: 0 };
 
     // 회전한 요소는 getBoundingClientRect가 "돌아간 사각형의 외곽"을 돌려준다.
     // 중심에서의 거리를 역회전시켜 요소 자신의 좌표계(영상 기준 0~1)로 되돌린다.
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    const dx = event.clientX - centerX;
-    const dy = event.clientY - centerY;
-    const rad = (viewRotation * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const localX = dx * cos + dy * sin;
-    const localY = -dx * sin + dy * cos;
-
-    return {
-      x: clamp(localX / localW + 0.5, 0, 1),
-      y: clamp(localY / localH + 0.5, 0, 1),
-    };
+    const point = normalizedFromScreenOffset(
+      {
+        x: event.clientX - (rect.left + rect.width / 2),
+        y: event.clientY - (rect.top + rect.height / 2),
+      },
+      { width: overlay.offsetWidth, height: overlay.offsetHeight },
+      viewRotation,
+    );
+    return { x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1) };
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -727,12 +748,12 @@ export function VideoCanvas() {
         data-rotation={viewRotation}
         className="relative w-full shrink-0 overflow-hidden rounded-lg bg-slate-900"
         style={{
-          // 90°·270°에서는 컨테이너를 세로 비율로 바꿔, 폰을 돌리지 않아도 크게 보이게 한다.
-          // maxWidth까지 같이 묶어야 데스크톱에서 좌우 검은 여백이 크게 남지 않는다.
-          aspectRatio: rotated ? "9 / 16" : "16 / 9",
-          maxHeight: rotated ? "72vh" : undefined,
-          maxWidth: rotated ? "calc(72vh * 9 / 16)" : undefined,
-          marginInline: rotated ? "auto" : undefined,
+          // 칸의 비율은 화면에 보이는 실제 영상 비율을 따른다(세로 웹캠, 90° 회전에서도 여백만 남고 잘리지 않는다).
+          // 세로로 긴 칸은 maxHeight·maxWidth를 함께 묶어 비율을 지킨 채 한 화면에 들어오게 한다.
+          aspectRatio: String(stageAspect),
+          maxHeight: capStageHeight ? `${STAGE_MAX_HEIGHT_VH}vh` : undefined,
+          maxWidth: capStageHeight ? `calc(${STAGE_MAX_HEIGHT_VH}vh * ${stageAspect})` : undefined,
+          marginInline: "auto",
         }}
       >
         <div className="absolute" style={frameStyle}>
@@ -745,6 +766,7 @@ export function VideoCanvas() {
             preload="auto"
             src={videoSrc ?? undefined}
             onLoadedMetadata={() => {
+              readIntrinsic();
               measure();
               setVideoReady(true);
               const video = videoRef.current;
@@ -786,6 +808,11 @@ export function VideoCanvas() {
               );
             }}
           />
+        </div>
+
+        {/* ROI 안내: 회전해도 잘리거나 누워 보이지 않도록 칸 위에 고정한다 */}
+        <div className="pointer-events-none absolute left-2 top-2 rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+          ROI · 이 안만 봅니다
         </div>
 
         {/* 모의 세션 HUD: 영상을 가리지 않도록 아래쪽에 진행만 겹쳐 보여 준다 */}
@@ -852,12 +879,6 @@ export function VideoCanvas() {
             }}
             onKeyDown={onRoiKeyDown}
           >
-            <span
-              className="absolute -top-6 left-0 whitespace-nowrap rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white"
-              style={{ transform: `rotate(${-viewRotation}deg)`, transformOrigin: "left bottom" }}
-            >
-              ROI · 이 안만 봅니다
-            </span>
             {CORNERS.map((corner) => (
               <span
                 key={corner}
@@ -1170,7 +1191,7 @@ export function VideoCanvas() {
       {mode === "sample" ? (
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
           {sampleLive ? `${HELP_TEXT.sampleLive} ` : `${HELP_TEXT.sampleSimulated} `}
-          지금 들어 있는 02·03·04 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+          지금 들어 있는 03·04 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
           {sample?.credit ? (
             <>
               {" "}

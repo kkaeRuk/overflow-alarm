@@ -405,29 +405,11 @@ export const MOCK_VIDEO = {
   sourceUrl: "https://www.pexels.com/video/20711894/",
 } as const;
 
-/** 촬영 클립 파일명 규칙(설계서 §6.2). 파일은 11/30 촬영 후 public/samples/에 넣는다. */
+/**
+ * 샘플 탭에 보여 줄 클립. 발표에서 보여 줄 핵심 두 장면(넘침 직전 → 탄화)만 남긴다.
+ * 파일명 규칙(설계서 §6.2)은 그대로 두고, 나머지 상태(00·01·02·오탐)는 촬영본이 들어오면 다시 넣는다.
+ */
 export const SAMPLES: SampleClip[] = [
-  {
-    id: "00_calm",
-    label: "00_calm · 잔잔",
-    path: "/samples/00_calm.mp4",
-    note: "기준 상태(15초)",
-    expectedState: "S0",
-  },
-  {
-    id: "01_bubbles",
-    label: "01_bubbles · 잔기포",
-    path: "/samples/01_bubbles.mp4",
-    note: "약불~중불(20초)",
-    expectedState: "S1",
-  },
-  {
-    id: "02_rolling",
-    label: "02_rolling · 팔팔 끓음",
-    path: "/samples/02_rolling.mp4",
-    note: "무료 스톡 클립(13초)",
-    expectedState: "S2",
-  },
   {
     id: "03_overflow",
     label: "03_overflow · 넘침 직전",
@@ -497,24 +479,10 @@ export const SAMPLES: SampleClip[] = [
       },
     ],
   },
-  {
-    id: "90_false_hand",
-    label: "90_false_hand · 오탐(손)",
-    path: "/samples/90_false_hand.mp4",
-    note: "오탐 비교용(10초)",
-    expectedState: "S0",
-  },
-  {
-    id: "91_false_light",
-    label: "91_false_light · 오탐(조명)",
-    path: "/samples/91_false_light.mp4",
-    note: "오탐 비교용(10초)",
-    expectedState: "S0",
-  },
 ];
 
-/** 샘플 모드를 열면 가장 먼저 보이는 클립. 지금은 이번에 추가한 탄화 시나리오. */
-export const DEFAULT_SAMPLE_ID = "04_scorched";
+/** 샘플 모드를 열면 가장 먼저 보이는 클립. 시연은 넘침부터 시작한다. */
+export const DEFAULT_SAMPLE_ID = "03_overflow";
 
 export function findSample(id: string): SampleClip | undefined {
   return SAMPLES.find((s) => s.id === id);
@@ -679,6 +647,12 @@ export const WEBCAM_CONSTRAINTS = {
   facingMode: { ideal: "environment" },
 } as const;
 
-/** 화면 회전 버튼이 넘기는 각도(도). 90°·270°에서는 컨테이너가 세로 비율이 된다. */
+/** 화면 회전 버튼이 넘기는 각도(도). */
 export const VIEW_ROTATIONS = [0, 90, 180, 270] as const;
 export type ViewRotation = (typeof VIEW_ROTATIONS)[number];
+
+/**
+ * 영상 칸의 세로 길이 상한(뷰포트 높이 대비 %). 세로 영상이나 90° 회전처럼 칸이 세로로 길어질 때
+ * 한 화면에서 판정 카드까지 함께 보이도록 묶는다. 가로 영상 칸에는 적용하지 않는다.
+ */
+export const STAGE_MAX_HEIGHT_VH = 72;
