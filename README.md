@@ -14,7 +14,7 @@ npm install
 npm run dev        # http://localhost:3000
 npm run build      # 프로덕션 빌드 확인
 npm run lint       # ESLint
-npm test           # vitest (모의 세션·샘플 타임라인·ROI·화면 부품 50개)
+npm test           # vitest (모의 세션·샘플 타임라인·ROI·화면 부품 52개)
 ```
 
 `.env.local`은 3단계(VLM 연결)에서 필요하다. 형식은 `.env.local.example` 참고.

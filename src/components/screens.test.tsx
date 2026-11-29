@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import Home from "@/app/page";
@@ -129,6 +129,39 @@ describe("위험도 차트", () => {
   it("데이터가 없으면 안내 문구를 보여 준다", () => {
     const { container } = render(<RiskChart />);
     expect(container.textContent).toContain("모의 세션을 재생하면 위험도가 그려집니다");
+  });
+});
+
+describe("웹캠 세로 화면 안내", () => {
+  it("세로 화면에서는 가로 전환 안내를 띄우고, 닫으면 사라진다", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("portrait"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      useSessionStore.getState().setMode("webcam");
+      const { container } = render(<Home />);
+
+      expect(container.textContent).toContain("가로로 돌리면 더 편하게 볼 수 있어요");
+      fireEvent.click(screen.getByRole("button", { name: "가로 전환 안내 닫기" }));
+      expect(container.textContent).not.toContain("가로로 돌리면 더 편하게 볼 수 있어요");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("가로 화면에서는 안내를 띄우지 않는다", () => {
+    useSessionStore.getState().setMode("webcam");
+    const { container } = render(<Home />);
+    expect(container.textContent).not.toContain("가로로 돌리면 더 편하게 볼 수 있어요");
   });
 });
 
