@@ -13,6 +13,11 @@ import { MOCK_SESSION } from "@/lib/config";
 import { useSessionStore } from "@/store/session";
 
 export default function Home() {
+  // 저장된 VLM 설정(키 포함)은 브라우저에만 있으므로, 하이드레이션이 끝난 뒤 한 번 읽어 온다.
+  useEffect(() => {
+    useSessionStore.getState().hydrateVlm();
+  }, []);
+
   // 모의 세션 재생: 1초마다 store에 한 줄씩 밀어 넣는다(로그·차트 동시 갱신).
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -42,8 +47,8 @@ export default function Home() {
       </main>
 
       <footer className="border-t border-slate-200 bg-white px-4 py-2 text-[10px] text-slate-400">
-        DGIST 컴퓨터비전 기말발표 데모 · 1~2단계(화면 골격·영상 입력) · 실제 측정 수치는 아직 표기하지
-        않습니다(측정 예정).
+        DGIST 컴퓨터비전 기말발표 데모 · 웹캠·파일은 1초마다 실시간 분석(휴리스틱 + 선택 VLM) · 모의
+        세션·샘플은 모의 데이터 · 실제 측정 수치는 아직 표기하지 않습니다(측정 예정).
       </footer>
 
       <SettingsPanel />

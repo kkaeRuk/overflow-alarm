@@ -12,6 +12,7 @@ import { StateIcon } from "./StateIcon";
 export function AlertBanner() {
   const latest = useSessionStore((s) => s.latest);
   const mode = useSessionStore((s) => s.mode);
+  const liveSource = useSessionStore((s) => s.liveSource);
 
   if (!latest) return null;
   const alert = STATE_ALERTS[latest.state];
@@ -41,7 +42,11 @@ export function AlertBanner() {
         </span>
         {simulated ? (
           <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px]">모의 알림</span>
-        ) : null}
+        ) : (
+          <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px]">
+            실시간 · {liveSource === "vlm" ? "VLM" : "휴리스틱"}
+          </span>
+        )}
       </div>
     </div>
   );

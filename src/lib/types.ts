@@ -67,6 +67,8 @@ export interface SessionLog {
   hold: boolean;
   captionLatencyMs: number | null;
   source: "mock" | "live";
+  /** 실시간(live) 로그에서만 채운다. 어느 분석기가 이 줄을 만들었는지 화면에 밝힌다. */
+  analyzer?: "heuristic" | "vlm";
 }
 
 /** ROI는 정규화 좌표(0~1). 해상도가 바뀌어도 그대로 쓸 수 있게 하기 위함. */

@@ -76,6 +76,17 @@ export function CaptionLog() {
                     <span className="text-[10px] text-slate-500">
                       신뢰도 <span className="font-semibold">{log.confidence.toFixed(2)}</span>
                     </span>
+                    {log.analyzer ? (
+                      <span
+                        className={`rounded px-1 text-[10px] font-semibold ${
+                          log.analyzer === "vlm"
+                            ? "bg-indigo-100 text-indigo-900"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {log.analyzer === "vlm" ? "VLM" : "휴리스틱"}
+                      </span>
+                    ) : null}
                     {log.hold ? (
                       <span className="rounded border border-dashed border-amber-500 px-1 text-[10px] font-semibold text-amber-700">
                         보류
@@ -102,7 +113,12 @@ export function CaptionLog() {
                         ))}
                       </dl>
                       <p className="mt-1.5 text-[10px] text-slate-500">
-                        위험도 {log.risk} · 판정 {log.state} · {log.source === "mock" ? "모의 데이터" : "실시간"}
+                        위험도 {log.risk} · 판정 {log.state} ·{" "}
+                        {log.source === "mock"
+                          ? "모의 데이터"
+                          : log.analyzer === "vlm"
+                            ? "실시간 · VLM"
+                            : "실시간 · 휴리스틱"}
                       </p>
                     </div>
                   ) : null}

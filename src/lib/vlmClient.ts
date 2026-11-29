@@ -1,0 +1,330 @@
+// VLM(비전 언어 모델) 직접 호출. 이 앱은 GitHub Pages 정적 배포라 서버 라우트가 없어서
+// 브라우저에서 제공자 REST API로 바로 요청한다. 그래서 API 키는 서버·git에 두지 않고
+// 이 브라우저의 localStorage에만 저장한다(설정 패널에서 입력).
+// 키가 없거나 호출이 실패하면 파이프라인은 휴리스틱 결과로 자동 폴백한다.
+
+import { VLM } from "./config";
+import { EVIDENCE_BY_STATE } from "./mockSession";
+import type { Evidence, Judgement, StateCode } from "./types";
+import { clamp } from "./util";
+
+export type VlmProvider = "none" | "openai" | "gemini";
+
+export interface VlmConfig {
+  provider: VlmProvider;
+  model: string;
+  apiKey: string;
+}
+
+export interface VlmJudgement {
+  state: StateCode;
+  risk: number;
+  confidence: number;
+  captionKo: string;
+  captionEn: string;
+  evidence: Evidence;
+}
+
+export const EMPTY_VLM: VlmConfig = { provider: "none", model: "", apiKey: "" };
+
+/** 제공자별 기본 모델명(설계서에 적힌 값 그대로). */
+export function defaultModel(provider: Exclude<VlmProvider, "none">): string {
+  return VLM.defaultModel[provider];
+}
+
+/** 지금 설정으로 VLM을 부를 수 있는지. 없으면 null(=휴리스틱만). */
+export function toVlmConfig(config: VlmConfig): VlmConfig | null {
+  if (config.provider === "none") return null;
+  if (!config.apiKey.trim()) return null;
+  const model = config.model.trim() || defaultModel(config.provider);
+  return { provider: config.provider, model, apiKey: config.apiKey.trim() };
+}
+
+const STATE_CODES: StateCode[] = ["S0", "S1", "S2", "S3", "S4"];
+
+export const VLM_PROMPT = [
+  "너는 주방 냄비를 보는 비전 분석기다. 이미지는 냄비 영역(ROI)을 잘라 낸 한 장이다.",
+  "다음 다섯 단계 중 하나로 판정한다:",
+  "S0 안전(잔잔) / S1 예열(잔기포) / S2 팔팔 끓음 / S3 넘침 위험(거품이 테두리까지) / S4 탄화 위험(물이 졸아 바닥이 드러나고 검게 타거나 연기).",
+  "반드시 아래 키만 가진 JSON 하나로만 답한다. 설명 문장이나 코드블록을 붙이지 않는다.",
+  '{"state":"S0~S4","risk":0~100,"confidence":0~1,"caption_ko":"한국어 한 문장","caption_en":"English one sentence","evidence":{"bubbles":{"size":"none|small|large","density":"none|sparse|dense"},"surface":"still|gentle|rolling|rising","foamHeight":"none|low|mid|near_rim","steam":"none|thin|plume","smoke":{"present":true|false,"color":"none|white|gray|blue_gray"},"potBottom":"normal|darkening|blackened","spill":{"present":true|false,"location":"none|rim|outside"}}}',
+  "risk는 상태에 맞게 매긴다(S0 0~20, S1 20~45, S2 45~70, S3 85~100, S4 95~100).",
+  "캡션은 화면에 보이는 것만 근거로 쓴다. 보이지 않는 것은 추측하지 않는다.",
+].join("\n");
+
+export function buildOpenAiRequest(config: VlmConfig, dataUrl: string) {
+  return {
+    url: VLM.openaiUrl,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${config.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: config.model,
+      temperature: 0,
+      max_tokens: 400,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: VLM_PROMPT },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "이 ROI 크롭을 판정해 JSON으로 답해 주세요." },
+            { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+          ],
+        },
+      ],
+    }),
+  };
+}
+
+export function buildGeminiRequest(config: VlmConfig, dataUrl: string) {
+  const base64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+  return {
+    url: `${VLM.geminiUrl}/${encodeURIComponent(config.model)}:generateContent`,
+    headers: {
+      "Content-Type": "application/json",
+      // 키를 URL 쿼리에 남기지 않도록 헤더로 보낸다.
+      "x-goog-api-key": config.apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: VLM_PROMPT },
+            { text: "이 ROI 크롭을 판정해 JSON으로 답해 주세요." },
+            { inline_data: { mime_type: "image/jpeg", data: base64 } },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 400,
+        responseMimeType: "application/json",
+      },
+    }),
+  };
+}
+
+function stripCodeFence(text: string): string {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = fenced ? fenced[1] : text;
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  return start >= 0 && end > start ? body.slice(start, end + 1) : body;
+}
+
+const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+  typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+
+/**
+ * VLM 응답 텍스트(JSON)를 화면 스키마로 바꾼다.
+ * 형식이 어긋나면 예외를 던져 파이프라인이 휴리스틱으로 폴백하게 한다.
+ */
+export function parseVlmJudgement(text: string): VlmJudgement {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stripCodeFence(text));
+  } catch {
+    throw new Error("VLM 응답이 JSON이 아닙니다.");
+  }
+  if (!raw || typeof raw !== "object") throw new Error("VLM 응답이 비었습니다.");
+  const data = raw as Record<string, unknown>;
+
+  const stateText = String(data.state ?? data.state_code ?? "").toUpperCase();
+  const match = stateText.match(/S[0-4]/);
+  if (!match) throw new Error("VLM 응답에 S0~S4 상태가 없습니다.");
+  const state = match[0] as StateCode;
+
+  const riskNumber = Number(data.risk);
+  const risk = Number.isFinite(riskNumber) ? Math.round(clamp(riskNumber, 0, 100)) : null;
+
+  const confidenceNumber = Number(data.confidence);
+  const confidence = Number.isFinite(confidenceNumber)
+    ? clamp(confidenceNumber > 1 ? confidenceNumber / 100 : confidenceNumber, 0.01, 1)
+    : 0.6;
+
+  const captionKo =
+    typeof data.caption_ko === "string" && data.caption_ko.trim()
+      ? data.caption_ko.trim()
+      : typeof data.caption === "string" && data.caption.trim()
+        ? data.caption.trim()
+        : "";
+  const captionEn =
+    typeof data.caption_en === "string" && data.caption_en.trim() ? data.caption_en.trim() : "";
+
+  if (!captionKo) throw new Error("VLM 응답에 한국어 캡션이 없습니다.");
+
+  const evidence = mergeEvidence(data.evidence, state);
+  return {
+    state,
+    risk: risk ?? defaultRisk(state),
+    confidence,
+    captionKo,
+    captionEn: captionEn || captionKo,
+    evidence,
+  };
+}
+
+export function defaultRisk(state: StateCode): number {
+  const table: Record<StateCode, number> = { S0: 10, S1: 32, S2: 58, S3: 90, S4: 97 };
+  return table[state];
+}
+
+function mergeEvidence(value: unknown, state: StateCode): Evidence {
+  const base = EVIDENCE_BY_STATE[state];
+  if (!value || typeof value !== "object") return base;
+  const ev = value as Record<string, unknown>;
+  const bubbles =
+    ev.bubbles && typeof ev.bubbles === "object" ? (ev.bubbles as Record<string, unknown>) : {};
+  const smoke = ev.smoke && typeof ev.smoke === "object" ? (ev.smoke as Record<string, unknown>) : {};
+  const spill = ev.spill && typeof ev.spill === "object" ? (ev.spill as Record<string, unknown>) : {};
+
+  return {
+    bubbles: {
+      size: pick(bubbles.size, ["none", "small", "large"] as const, base.bubbles.size),
+      density: pick(
+        bubbles.density,
+        ["none", "sparse", "dense"] as const,
+        base.bubbles.density,
+      ),
+    },
+    surface: pick(ev.surface, ["still", "gentle", "rolling", "rising"] as const, base.surface),
+    foamHeight: pick(
+      ev.foamHeight,
+      ["none", "low", "mid", "near_rim"] as const,
+      base.foamHeight,
+    ),
+    steam: pick(ev.steam, ["none", "thin", "plume"] as const, base.steam),
+    smoke: {
+      present: typeof smoke.present === "boolean" ? smoke.present : base.smoke.present,
+      color: pick(smoke.color, ["none", "white", "gray", "blue_gray"] as const, base.smoke.color),
+    },
+    potBottom: pick(
+      ev.potBottom,
+      ["normal", "darkening", "blackened"] as const,
+      base.potBottom,
+    ),
+    spill: {
+      present: typeof spill.present === "boolean" ? spill.present : base.spill.present,
+      location: pick(spill.location, ["none", "rim", "outside"] as const, base.spill.location),
+    },
+  };
+}
+
+function extractText(provider: Exclude<VlmProvider, "none">, payload: unknown): string {
+  const data = payload as Record<string, unknown>;
+  if (provider === "openai") {
+    const choices = data.choices as Array<Record<string, unknown>> | undefined;
+    const message = choices?.[0]?.message as Record<string, unknown> | undefined;
+    const content = message?.content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part && typeof part === "object" ? String((part as Record<string, unknown>).text ?? "") : ""))
+        .join("");
+    }
+    throw new Error("OpenAI 응답에서 문장을 찾지 못했습니다.");
+  }
+
+  const candidates = data.candidates as Array<Record<string, unknown>> | undefined;
+  const parts = (candidates?.[0]?.content as Record<string, unknown> | undefined)?.parts as
+    | Array<Record<string, unknown>>
+    | undefined;
+  const text = parts?.map((part) => String(part.text ?? "")).join("") ?? "";
+  if (text.trim()) return text;
+  throw new Error("Gemini 응답에서 문장을 찾지 못했습니다.");
+}
+
+/**
+ * ROI 크롭 dataUrl을 VLM에 보내 판정을 받는다.
+ * 실패하면(키 오류·네트워크·시간 초과·형식 오류) 예외를 던진다 — 부르는 쪽이 휴리스틱으로 폴백한다.
+ */
+export async function requestVlm(
+  config: VlmConfig,
+  dataUrl: string,
+  options: { signal?: AbortSignal; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<VlmJudgement> {
+  if (config.provider === "none") throw new Error("VLM 제공자가 선택되지 않았습니다.");
+  if (!config.apiKey.trim()) throw new Error("VLM API 키가 없습니다.");
+
+  const fetcher = options.fetchImpl ?? fetch;
+  const request =
+    config.provider === "openai"
+      ? buildOpenAiRequest(config, dataUrl)
+      : buildGeminiRequest(config, dataUrl);
+
+  const controller = new AbortController();
+  const timeout = options.timeoutMs ?? VLM.timeoutMs;
+  const timer = setTimeout(() => controller.abort(), timeout);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort);
+
+  try {
+    const response = await fetcher(request.url, {
+      method: "POST",
+      headers: request.headers,
+      body: request.body,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      const brief = detail.replace(/\s+/g, " ").slice(0, 140);
+      throw new Error(`${config.provider} 호출 실패 HTTP ${response.status}${brief ? ` · ${brief}` : ""}`);
+    }
+
+    const payload = (await response.json()) as unknown;
+    return parseVlmJudgement(extractText(config.provider, payload));
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** localStorage에 저장된 VLM 설정을 읽는다. 없거나 깨졌으면 빈 설정. */
+export function loadVlmConfig(storage: Storage | undefined = typeof window === "undefined" ? undefined : window.localStorage): VlmConfig {
+  if (!storage) return EMPTY_VLM;
+  try {
+    const text = storage.getItem(VLM.storageKey);
+    if (!text) return EMPTY_VLM;
+    const data = JSON.parse(text) as Record<string, unknown>;
+    const provider = pick(data.provider, ["none", "openai", "gemini"] as const, "none");
+    return {
+      provider,
+      model: typeof data.model === "string" ? data.model : "",
+      apiKey: typeof data.apiKey === "string" ? data.apiKey : "",
+    };
+  } catch {
+    return EMPTY_VLM;
+  }
+}
+
+/** 설정을 localStorage에 저장한다(키는 여기 말고 어디에도 남기지 않는다). */
+export function saveVlmConfig(
+  config: VlmConfig,
+  storage: Storage | undefined = typeof window === "undefined" ? undefined : window.localStorage,
+) {
+  if (!storage) return;
+  try {
+    storage.setItem(VLM.storageKey, JSON.stringify(config));
+  } catch {
+    // 저장 공간이 막힌 브라우저(사생활 보호 모드)에서는 조용히 넘어간다.
+  }
+}
+
+/** VLM 판정을 화면 로그 형식으로 바꿀 때 쓰는 얇은 변환. */
+export function vlmToJudgement(judgement: VlmJudgement, t: number): Judgement {
+  const state = judgement.state;
+  const conf = clamp(judgement.confidence, 0, 0.99);
+  const probs: Record<StateCode, number> = { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 };
+  probs[state] = conf;
+  const rest = (1 - conf) / 4;
+  STATE_CODES.forEach((code) => {
+    if (code !== state) probs[code] = Number(rest.toFixed(4));
+  });
+  const others = STATE_CODES.filter((code) => code !== state).reduce((sum, code) => sum + probs[code], 0);
+  probs[state] = Number((1 - others).toFixed(4));
+  return { t, state, risk: judgement.risk, probs, hold: false };
+}

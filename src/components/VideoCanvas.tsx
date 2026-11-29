@@ -1,19 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import {
   APP,
   HELP_TEXT,
   MOCK_SESSION,
   MOCK_VIDEO,
-  PORTRAIT_QUERY,
   SAMPLES,
   WEBCAM_CONSTRAINTS,
   findSample,
   publicAssetPath,
 } from "@/lib/config";
-import { grabFrame, startFrameSampler } from "@/lib/frame";
+import { grabFrame, startFrameSampler, type SampledFrame } from "@/lib/frame";
+import { LivePipeline, toLiveLog } from "@/lib/livePipeline";
+import { analysisToFrames } from "@/lib/liveAnalyzer";
 import {
   describeRoi,
   moveRoi,
@@ -53,28 +54,6 @@ const CORNERS: CornerHandle[] = ["nw", "ne", "sw", "se"];
 
 type WebcamStatus = "idle" | "requesting" | "live" | "error" | "unsupported";
 
-/**
- * 미디어쿼리 구독. 폰을 가로/세로로 돌리면 화면이 저절로 따라온다.
- * (effect 안 setState로 초기값을 chasing하지 않도록 useSyncExternalStore를 쓴다)
- */
-function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-        return () => {};
-      }
-      const mql = window.matchMedia(query);
-      mql.addEventListener("change", onChange);
-      return () => mql.removeEventListener("change", onChange);
-    },
-    () =>
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia(query).matches
-        : false,
-    () => false,
-  );
-}
-
 function describeCameraError(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
@@ -107,11 +86,19 @@ export function VideoCanvas() {
   const resetMock = useSessionStore((s) => s.resetMock);
   const latestCaption = useSessionStore((s) => s.latestCaption);
   const logs = useSessionStore((s) => s.logs);
+  const viewRotation = useSessionStore((s) => s.viewRotation);
+  const rotateView = useSessionStore((s) => s.rotateView);
+  const resetView = useSessionStore((s) => s.resetView);
+  const liveSource = useSessionStore((s) => s.liveSource);
+  const vlmError = useSessionStore((s) => s.vlmError);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  // 프레임 샘플러가 마지막으로 꺼낸 ROI 크롭. 1초 분석 틱이 여기서 최신 장을 집어 간다.
+  const latestFrameRef = useRef<SampledFrame | null>(null);
+  const liveIdRef = useRef(0);
 
   const [box, setBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
   const [fileUrl, setFileUrl] = useState<string | null>(null);
@@ -121,9 +108,6 @@ export function VideoCanvas() {
   const [webcamAttempt, setWebcamAttempt] = useState(0);
   // 휴대폰에서는 후면 카메라를 기본으로 열고, 필요하면 버튼으로 전면과 바꾼다.
   const [facing, setFacing] = useState<"environment" | "user">("environment");
-  // 세로 화면에서만 뜨는 "가로로 돌려 주세요" 안내. 한 번 닫으면 다시 띄우지 않는다.
-  const portrait = useMediaQuery(PORTRAIT_QUERY);
-  const [turnHintClosed, setTurnHintClosed] = useState(false);
 
   const sample = findSample(sampleId);
   const videoSrc =
@@ -141,7 +125,10 @@ export function VideoCanvas() {
   // 모의 판정이 흐르는 경우: 모의 모드 전체, 그리고 타임라인이 있는 샘플 클립.
   const sampleSimulated = mode === "sample" && Boolean(sample?.timeline);
   const simulated = mode === "mock" || sampleSimulated;
-  const showTurnHint = mode === "webcam" && portrait && !turnHintClosed;
+  const rotated = viewRotation % 180 !== 0;
+  // 실시간 분석이 돌아야 하는 상태: 웹캠이 열려 있거나, 파일 영상이 재생 중일 때.
+  const liveRunning =
+    mode === "webcam" ? webcamStatus === "live" : mode === "file" ? isPlaying && videoReady : false;
 
   // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
   // 소스가 바뀌면 저절로 사라지므로 초기화용 effect가 필요 없다.
@@ -153,7 +140,11 @@ export function VideoCanvas() {
     [sourceKey],
   );
 
-  /** object-contain으로 그려지는 실제 영상 사각형을 계산한다(레터박스 보정). */
+  /**
+   * object-contain으로 그려지는 실제 영상 사각형을 계산한다(레터박스 보정).
+   * 90°·270°로 돌리면 화면에 보이는 가로·세로가 뒤바뀌므로, 회전 후 사각형이
+   * 컨테이너에 꽉 차도록 맞춘 뒤 그 사각형을 제자리에서 돌린다.
+   */
   const measure = useCallback(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
@@ -162,7 +153,8 @@ export function VideoCanvas() {
     const video = videoRef.current;
     const vw = video && video.videoWidth ? video.videoWidth : 16;
     const vh = video && video.videoHeight ? video.videoHeight : 9;
-    const scale = Math.min(cw / vw, ch / vh);
+    const turned = viewRotation % 180 !== 0;
+    const scale = turned ? Math.min(cw / vh, ch / vw) : Math.min(cw / vw, ch / vh);
     const width = Math.round(vw * scale);
     const height = Math.round(vh * scale);
     setBox({
@@ -171,7 +163,7 @@ export function VideoCanvas() {
       width,
       height,
     });
-  }, []);
+  }, [viewRotation]);
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -184,7 +176,7 @@ export function VideoCanvas() {
 
   useEffect(() => {
     measure();
-  }, [measure, mode, videoReady]);
+  }, [measure, mode, videoReady, viewRotation]);
 
   // 파일 선택: objectURL은 여기서 만들고, 바꿀 때·화면을 떠날 때 해제한다.
   const applyFile = useCallback(
@@ -343,17 +335,19 @@ export function VideoCanvas() {
     };
   }, [mode, webcamAttempt, facing, setVideoReady, showNotice]);
 
-  // 5fps 프레임 샘플링: 1~2단계에서는 ROI 크롭 미리보기까지만 한다.
-  // 모의 모드도 실제 영상이 재생되므로 크롭 미리보기를 같이 만든다.
+  // 5fps 프레임 샘플링: ROI 크롭 미리보기와 1초 분석 틱이 쓸 최신 프레임을 만든다.
+  // 모의 모드·샘플은 모의 판정을 쓰므로 프리뷰만 쓰고, 웹캠·파일은 아래 파이프라인이 분석한다.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !videoReady) return;
+    latestFrameRef.current = null;
 
     const sampler = startFrameSampler({
       video,
       getRoi: () => useSessionStore.getState().roi,
       fps: settings.analysisFps,
       onFrame: (frame) => {
+        latestFrameRef.current = frame;
         const store = useSessionStore.getState();
         store.setRoiPreview(frame.dataUrl);
         store.markSampled();
@@ -362,6 +356,36 @@ export function VideoCanvas() {
 
     return () => sampler.stop();
   }, [mode, videoReady, settings.analysisFps]);
+
+  // 실시간 분석: 웹캠이 열려 있거나 파일 영상이 재생 중이면 1초마다 ROI를 분석해
+  // 상태 배지·위험도 차트·캡션 로그·경고 띠를 함께 갱신한다.
+  useEffect(() => {
+    if (!liveRunning) return;
+    liveIdRef.current = 0;
+    const pipeline = new LivePipeline({
+      getFrame: () => latestFrameRef.current,
+      getVlm: () => {
+        const store = useSessionStore.getState();
+        return store.vlm.provider === "none" || !store.vlm.apiKey.trim()
+          ? null
+          : {
+              provider: store.vlm.provider,
+              model: store.vlm.model.trim(),
+              apiKey: store.vlm.apiKey,
+            };
+      },
+      onEntry: (entry) => {
+        const store = useSessionStore.getState();
+        liveIdRef.current += 1;
+        const log = toLiveLog(entry, `live-${liveIdRef.current}-${entry.t}`);
+        const { judgement, caption } = analysisToFrames(entry.analysis, entry.t);
+        store.pushLiveLog(log, judgement, caption);
+      },
+      onVlmError: (message) => useSessionStore.getState().setVlmError(message),
+    });
+    pipeline.start();
+    return () => pipeline.stop();
+  }, [liveRunning, mode]);
 
   // 샘플 모드: 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
   // 타임라인이 있는 클립(04_scorched)에서만 값이 생기고, 나머지는 재생만 한다.
@@ -390,10 +414,33 @@ export function VideoCanvas() {
     const overlay = overlayRef.current;
     if (!overlay) return { x: 0, y: 0 };
     const rect = overlay.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
+    const localW = overlay.offsetWidth;
+    const localH = overlay.offsetHeight;
+
+    // 아직 크기를 재지 못한 경우(또는 회전이 없는 단순 사각형)에는 화면 사각형으로 계산한다.
+    if (!localW || !localH) {
+      if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
+      return {
+        x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
+        y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
+      };
+    }
+
+    // 회전한 요소는 getBoundingClientRect가 "돌아간 사각형의 외곽"을 돌려준다.
+    // 중심에서의 거리를 역회전시켜 요소 자신의 좌표계(영상 기준 0~1)로 되돌린다.
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const dx = event.clientX - centerX;
+    const dy = event.clientY - centerY;
+    const rad = (viewRotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const localX = dx * cos + dy * sin;
+    const localY = -dx * sin + dy * cos;
+
     return {
-      x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
-      y: clamp((event.clientY - rect.top) / rect.height, 0, 1),
+      x: clamp(localX / localW + 0.5, 0, 1),
+      y: clamp(localY / localH + 0.5, 0, 1),
     };
   };
 
@@ -490,6 +537,16 @@ export function VideoCanvas() {
         ? "다시 재생"
         : "이어서 재생";
 
+  // 영상과 ROI 오버레이를 같은 크기·같은 각도로 돌리기 위한 공통 스타일.
+  const frameStyle: CSSProperties = {
+    left: box.width ? box.left : 0,
+    top: box.width ? box.top : 0,
+    width: box.width || "100%",
+    height: box.height || "100%",
+    transform: `rotate(${viewRotation}deg)`,
+    transformOrigin: "center",
+  };
+
   return (
     <section className="card flex min-h-0 flex-col p-3" aria-label="영상과 ROI">
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -519,60 +576,50 @@ export function VideoCanvas() {
 
       <div
         ref={wrapRef}
-        className="relative aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-slate-900"
+        data-rotation={viewRotation}
+        className="relative w-full shrink-0 overflow-hidden rounded-lg bg-slate-900"
+        style={{
+          // 90°·270°에서는 컨테이너를 세로 비율로 바꿔, 폰을 돌리지 않아도 크게 보이게 한다.
+          aspectRatio: rotated ? "9 / 16" : "16 / 9",
+          maxHeight: rotated ? "72vh" : undefined,
+        }}
       >
-        <video
-          ref={videoRef}
-          className="h-full w-full object-contain"
-          playsInline
-          muted
-          loop={mode === "mock"}
-          preload="auto"
-          src={videoSrc ?? undefined}
-          onLoadedMetadata={() => {
-            measure();
-            setVideoReady(true);
-          }}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onEnded={(event) => {
-            // 끝 지점에 그대로 두면 브라우저가 검은 화면을 그리는 경우가 있다.
-            // 마지막 프레임을 보여 주도록 아주 조금 되감아 멈춘다(모의 모드는 loop라 해당 없음).
-            const video = event.currentTarget;
-            if (mode === "mock") return;
-            if (Number.isFinite(video.duration) && video.duration > 0.3) {
-              video.currentTime = Math.max(0, video.duration - 0.1);
-            }
-          }}
-          onError={() => {
-            setVideoReady(false);
-            showNotice(
-              mode === "mock"
-                ? HELP_TEXT.mockVideoMissing
-                : mode === "sample"
-                  ? HELP_TEXT.sampleMissing
-                  : "영상을 재생할 수 없습니다. H.264 MP4인지 확인해 주세요.",
-            );
-          }}
-        />
-
-        {/* 세로 화면 웹캠 안내: 영상을 크게 가리지 않도록 위쪽에 얇게 띄우고, 닫거나 돌리면 사라진다 */}
-        {showTurnHint ? (
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2">
-            <div className="pointer-events-auto flex max-w-[92%] items-center gap-2 rounded-full bg-slate-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-sm backdrop-blur-sm">
-              <span aria-hidden>📱</span>
-              <span className="leading-tight">가로로 돌리면 더 편하게 볼 수 있어요</span>
-              <button
-                type="button"
-                className="ml-0.5 rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-bold leading-none"
-                onClick={() => setTurnHintClosed(true)}
-                aria-label="가로 전환 안내 닫기"
-              >
-                닫기
-              </button>
-            </div>
-          </div>
-        ) : null}
+        <div className="absolute" style={frameStyle}>
+          <video
+            ref={videoRef}
+            className="h-full w-full object-contain"
+            playsInline
+            muted
+            loop={mode === "mock"}
+            preload="auto"
+            src={videoSrc ?? undefined}
+            onLoadedMetadata={() => {
+              measure();
+              setVideoReady(true);
+            }}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onEnded={(event) => {
+              // 끝 지점에 그대로 두면 브라우저가 검은 화면을 그리는 경우가 있다.
+              // 마지막 프레임을 보여 주도록 아주 조금 되감아 멈춘다(모의 모드는 loop라 해당 없음).
+              const video = event.currentTarget;
+              if (mode === "mock") return;
+              if (Number.isFinite(video.duration) && video.duration > 0.3) {
+                video.currentTime = Math.max(0, video.duration - 0.1);
+              }
+            }}
+            onError={() => {
+              setVideoReady(false);
+              showNotice(
+                mode === "mock"
+                  ? HELP_TEXT.mockVideoMissing
+                  : mode === "sample"
+                    ? HELP_TEXT.sampleMissing
+                    : "영상을 재생할 수 없습니다. H.264 MP4인지 확인해 주세요.",
+              );
+            }}
+          />
+        </div>
 
         {/* 모의 세션 HUD: 영상을 가리지 않도록 아래쪽에 진행만 겹쳐 보여 준다 */}
         {mode === "mock" ? (
@@ -618,13 +665,7 @@ export function VideoCanvas() {
           ref={overlayRef}
           className="roi-layer absolute"
           role="presentation"
-          style={{
-            left: box.left,
-            top: box.top,
-            width: box.width,
-            height: box.height,
-            cursor: "crosshair",
-          }}
+          style={{ ...frameStyle, cursor: "crosshair" }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
@@ -644,7 +685,10 @@ export function VideoCanvas() {
             }}
             onKeyDown={onRoiKeyDown}
           >
-            <span className="absolute -top-6 left-0 whitespace-nowrap rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+            <span
+              className="absolute -top-6 left-0 whitespace-nowrap rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+              style={{ transform: `rotate(${-viewRotation}deg)`, transformOrigin: "left bottom" }}
+            >
               ROI · 이 안만 봅니다
             </span>
             {CORNERS.map((corner) => (
@@ -769,9 +813,30 @@ export function VideoCanvas() {
         ) : null}
       </div>
 
+      {/* 보기: 폰을 돌리지 않고 영상만 90°씩 돌린다 */}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn"
+          onClick={rotateView}
+          aria-label={`화면 ${(viewRotation + 90) % 360}° 회전`}
+        >
+          <span aria-hidden>🔄</span> 화면 90° 회전
+        </button>
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+          지금 {viewRotation}°
+        </span>
+        {viewRotation !== 0 ? (
+          <button type="button" className="btn" onClick={resetView}>
+            원래대로
+          </button>
+        ) : null}
+        <span className="text-[10px] leading-snug text-slate-400">{HELP_TEXT.rotation}</span>
+      </div>
+
       {/* 지금 카메라의 문장 */}
       <div className="mt-2 rounded-md bg-slate-50 px-3 py-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
             지금 카메라의 문장
           </p>
@@ -779,21 +844,46 @@ export function VideoCanvas() {
             <span className="rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800">
               모의
             </span>
+          ) : liveRunning && liveSource ? (
+            <span
+              className={`rounded px-1 text-[10px] font-semibold ${
+                liveSource === "vlm"
+                  ? "bg-indigo-100 text-indigo-900"
+                  : "bg-slate-200 text-slate-700"
+              }`}
+            >
+              {liveSource === "vlm" ? "VLM" : "휴리스틱"}
+            </span>
           ) : (
             <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">
-              캡션 연결 전(3단계)
+              {mode === "webcam" || mode === "file" ? "대기" : "실시간 아님"}
             </span>
           )}
+          {liveRunning ? (
+            <span className="ml-auto font-mono text-[10px] text-slate-500">1초마다 분석</span>
+          ) : null}
         </div>
         <p className="mt-0.5 text-sm text-slate-800">
           {simulated
             ? (latestCaption?.captionKo ?? "아직 캡션이 없습니다.")
-            : "캡션 파이프라인은 3단계에서 연결합니다. 지금은 영상과 ROI 크롭만 확인합니다."}
+            : latestCaption && liveSource
+              ? latestCaption.captionKo
+              : liveRunning
+                ? "첫 ROI 프레임을 기다리는 중입니다…"
+                : mode === "webcam"
+                  ? "카메라를 열면 1초마다 냄비를 분석합니다."
+                  : "영상을 재생하면 1초마다 냄비를 분석합니다."}
         </p>
-        {simulated && latestCaption ? (
+        {!simulated && liveSource && latestCaption ? (
           <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-            신뢰도 {latestCaption.confidence.toFixed(2)} · 지연{" "}
-            {lastLog ? `${formatLatency(lastLog.captionLatencyMs)} (모의)` : "—"}
+            판정 출처 {liveSource === "vlm" ? "VLM" : "휴리스틱(오프라인 규칙)"} · 신뢰도{" "}
+            {latestCaption.confidence.toFixed(2)} · 지연{" "}
+            {lastLog ? formatLatency(lastLog.captionLatencyMs) : "—"}
+          </p>
+        ) : null}
+        {!simulated && vlmError ? (
+          <p className="mt-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] leading-snug text-amber-900">
+            VLM 호출이 실패해 휴리스틱으로 판정 중입니다. {vlmError}
           </p>
         ) : null}
       </div>
@@ -835,7 +925,7 @@ export function VideoCanvas() {
         </p>
       ) : null}
       {mode !== "mock" ? (
-        <p className="mt-1 text-[10px] leading-snug text-slate-400">{APP.livePendingNote}</p>
+        <p className="mt-1 text-[10px] leading-snug text-slate-400">{APP.liveNote}</p>
       ) : null}
     </section>
   );

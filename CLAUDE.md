@@ -16,7 +16,10 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
    항상 함께 만든다.
    - `interface VlmAdapter { caption(imageDataUrl: string): Promise<Caption> }`
    - `interface EmbedAdapter { embed(text: string): Promise<number[]> }`
-3. API 키는 서버 라우트(`src/app/api/**`)에서만 읽는다. 클라이언트 번들에 키가 들어가면 안 된다.
+3. API 키는 코드·git·빌드 산출물에 넣지 않는다. 이 앱은 GitHub Pages 정적 배포라
+   서버 라우트가 없으므로, VLM 키는 **사용자가 설정 패널에서 넣고 브라우저 localStorage에만**
+   두며 제공자 API로 브라우저에서 직접 호출한다(`src/lib/vlmClient.ts`). 키를 로그·화면·오류
+   메시지에 찍지 않는다.
 4. 파일을 통째로 다시 쓰지 말고 필요한 부분만 고친다. 각 단계가 끝나면 git commit 메시지를
    제안한다.
 5. 각 단계가 끝나면 `npm run build`와 `npm run lint`를 통과시켜라. 실패하면 고칠 때까지
@@ -33,10 +36,10 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 
 ## 이 저장소의 현재 상태
 
-- 완료: 1단계(화면 골격, 모의 세션) + 2단계(샘플·파일·웹캠 입력, ROI, 5fps 프레임 샘플링,
-  ROI 크롭 미리보기)
-- 다음: 3단계(모션 게이트 → VLM 캡셔닝 → 임베딩 판정, `src/lib/adapters/`, `pipeline.ts`,
-  `risk.ts`, `src/app/api/caption/route.ts`)
+- 완료: 1~2단계(화면 골격, 모의 세션, 샘플·파일·웹캠 입력, ROI, 5fps 프레임 샘플링,
+  ROI 크롭 미리보기) + 3단계 실시간 분석(휴리스틱 `liveAnalyzer.ts`, 선택 VLM `vlmClient.ts`,
+  `livePipeline.ts`, 화면 회전 버튼)
+- 다음: 임베딩 판정(`risk.ts`), 4단계 위험 알림 오버레이, 5단계 내보내기
 
 ## 파일 지도
 
@@ -47,8 +50,11 @@ src/components/           TopBar, ModeSwitch, VideoCanvas, StateBadge, RiskChart
                           CaptionLog, SettingsPanel, StateIcon
 src/lib/config.ts         임계값·프로토타입 문장·샘플 목록·ROI 기본값·모의 세션 정의
 src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, RoiRect
-src/lib/mockSession.ts    90초 모의 세션 데이터 생성기(실제 추론 아님)
+src/lib/mockSession.ts    110초 모의 세션 데이터 생성기(실제 추론 아님)
 src/lib/frame.ts          grabFrame(video, roi) + 5fps 샘플러
+src/lib/liveAnalyzer.ts   오프라인 휴리스틱(프레임 차분·밝기·어두운 비율 → S0~S4 + 캡션)
+src/lib/livePipeline.ts   1초 분석 틱, VLM 2.5초 호출·락·폴백, 로그 변환
+src/lib/vlmClient.ts      OpenAI/Gemini 직접 호출, 응답 JSON 파싱, localStorage 설정
 src/lib/roi.ts            정규화 ROI 이동·크기 조절·정규화
 src/lib/evidence.ts       evidence 필드의 한국어 라벨
 src/store/session.ts      zustand: 모드·ROI·로그·차트·설정
@@ -56,7 +62,7 @@ src/store/session.ts      zustand: 모드·ROI·로그·차트·설정
 
 ## 말할 때의 원칙
 
-- 이 앱은 실시간으로 "판정"을 보여 주지만, 1~2단계에서는 판정이 모의 데이터다. 화면에서
-  모의임을 밝히는 표기를 지우지 마라.
+- 이 앱은 실시간으로 "판정"을 보여 준다. 모의·샘플 화면은 판정이 모의 데이터이고, 웹캠·파일은
+  휴리스틱 또는 VLM 판정이다. 화면에서 어느 쪽인지(모의/휴리스틱/VLM)를 지우지 마라.
 - 3Hz 초과 점멸, 색만으로 상태 구분, 측정하지 않은 수치 — 이 세 가지는 기능 추가보다 우선하는
   제약이다.

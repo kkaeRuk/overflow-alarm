@@ -6,11 +6,12 @@ import type { Evidence, RoiRect, Settings, StateCode } from "./types";
 export const APP = {
   title: "끓어 넘침 알리미",
   subtitle: "카메라가 끓는 상태를 문장으로 읽고, 의미로 판정합니다",
-  stage: "1~2단계",
-  stageNote: "화면 골격 + 영상 입력(샘플·파일·웹캠). 판정·로그는 모의 데이터입니다.",
+  stage: "3단계",
+  stageNote:
+    "웹캠·파일은 1초마다 실시간 분석(오프라인 휴리스틱 + 선택 VLM)합니다. 모의 세션·샘플의 판정은 여전히 모의 데이터입니다.",
   mockBadge: "모의 데이터",
-  livePendingNote:
-    "영상 입력만 연결된 상태입니다. 캡션·판정 파이프라인은 3단계에서 붙습니다.",
+  liveNote:
+    "웹캠·파일 모드는 ROI를 1초마다 분석합니다. 기본은 브라우저 안에서 도는 오프라인 휴리스틱이고, 설정에 VLM 키를 넣으면 2.5초마다 VLM 문장을 덧붙입니다. 정확도·지연은 아직 측정하지 않았습니다.",
 } as const;
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -32,6 +33,79 @@ export const HYSTERESIS_SEC = { enter: 1.5, exit: 3 } as const;
 export const SOFTMAX_TAU = 0.05;
 export const PROB_SMOOTHING_WINDOW = 3;
 export const MOTION_GATE_LOW = 6;
+
+/**
+ * 오프라인 휴리스틱(liveAnalyzer)의 임계값. 모두 "ROI 크롭 한 장"에서 바로 계산하는
+ * 값이고, 2026-11-29에 public/samples의 실제 클립에서 1초 간격 프레임을 뽑아
+ * 같은 식으로 재어 본 값에 맞춰 정했다(성능 지표가 아니라 동작 범위를 정하는 값).
+ * - motion: 직전 분석 프레임(1초 전)과의 평균 밝기 차이 / 255
+ * - bright: 밝기 205 이상(흰 거품·김·반사) 픽셀 비율
+ * - dark: 밝기 55 이하(탄 자리·그늘) 픽셀 비율
+ */
+export const HEURISTIC = {
+  /** 분석 주기(ms). 이 주기마다 ROI 한 장을 본다. */
+  tickMs: 1000,
+  brightLum: 205,
+  darkLum: 55,
+  /** 지표 EMA(깜빡임 완화) 계수 */
+  emaAlpha: 0.5,
+  /** 이보다 어두우면 요리 판정 대신 카메라 확인 안내 */
+  nearBlackLum: 6,
+  motionStill: 0.006,
+  motionBoil: 0.02,
+  /** 거품이 아주 많은 상태(넘침 위험)의 밝은 픽셀 비율 */
+  foamHigh: 0.25,
+  /** 거품이 올라오는 중으로 보는 밝기 증가폭(1초) */
+  foamRiseTrend: 0.06,
+  foamVisible: 0.06,
+  /** 탄화 판정: 어두운 비율 / 밝은 비율 상한 / 움직임 상한 */
+  charDark: 0.45,
+  charBrightMax: 0.08,
+  charMotionMax: 0.03,
+  /** 탄화로 보려면 그 전에 물·거품이 보였어야 한다(어두운 화면 오탐 방지) */
+  peakBrightMin: 0.1,
+  /** 탄화 판정에 쓰는 최근 밝기 최고값의 감쇠 계수(1초마다) */
+  peakBrightDecay: 0.98,
+  /** 휴리스틱 신뢰도는 규칙 기반 추정이라 0.85를 넘기지 않는다 */
+  confidenceCap: 0.85,
+} as const;
+
+/** 휴리스틱이 상태별로 매기는 위험도 기본값(0~100). 3단계 판정표의 범위 안에서 고른 값. */
+export const HEURISTIC_RISK: Record<StateCode, number> = {
+  S0: 12,
+  S1: 34,
+  S2: 58,
+  S3: 88,
+  S4: 96,
+};
+
+/** 휴리스틱 상태별 기본 신뢰도(규칙이 얼마나 확실한지에 대한 주관값). */
+export const HEURISTIC_CONFIDENCE: Record<StateCode, number> = {
+  S0: 0.55,
+  S1: 0.55,
+  S2: 0.65,
+  S3: 0.6,
+  S4: 0.62,
+};
+
+/** VLM 제공자·기본 모델·호출 주기. 키는 브라우저 localStorage에만 둔다(정적 배포). */
+export const VLM = {
+  providers: [
+    { id: "none", label: "없음(휴리스틱만)" },
+    { id: "openai", label: "OpenAI" },
+    { id: "gemini", label: "Gemini" },
+  ],
+  defaultModel: { openai: "gpt-4o-mini", gemini: "gemini-2.0-flash" } as const,
+  /** VLM 호출 최소 간격(ms). 중복 요청은 파이프라인 락으로 막는다. */
+  minIntervalMs: 2500,
+  /** 한 번의 호출 제한 시간(ms) */
+  timeoutMs: 8000,
+  /** VLM 입력 ROI 크롭 장변(px). frame.ts의 roiLongSide와 같은 값 */
+  maxCropLongSide: 512,
+  storageKey: "overflow-alarm:vlm",
+  openaiUrl: "https://api.openai.com/v1/chat/completions",
+  geminiUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+} as const;
 
 export const DEFAULT_ROI: RoiRect = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
 export const MIN_ROI_SIZE = 0.08;
@@ -372,8 +446,8 @@ export const HELP_TEXT = {
   roi: "영상 위를 드래그해 냄비 영역(ROI)을 지정합니다. ROI 안쪽을 끌면 이동, 모서리를 끌면 크기 조절입니다. ROI가 선택된 상태에서 방향키로 이동, Shift+방향키로 크기 조절이 됩니다.",
   webcamSecure:
     "웹캠은 HTTPS 또는 localhost에서만 동작합니다. 주소가 http://로 시작하면 브라우저가 카메라를 막습니다.",
-  webcamPortrait:
-    "폰을 가로로 돌리면 냄비가 더 크게 보여요. 카메라는 가로(16:9) 화면으로 열립니다.",
+  rotation:
+    "화면 회전 버튼을 누르면 폰을 돌리지 않고 영상만 90°씩 돌려 볼 수 있습니다. 세로 화면에서는 한 번 눌러 세로로 채워 보세요. ROI 좌표는 회전과 무관하게 영상 기준으로 유지됩니다.",
   sampleMissing:
     "샘플 영상 파일이 아직 없습니다. public/samples/ 폴더에 파일명 규칙대로 mp4를 넣으면 재생됩니다.",
   sampleSimulated:
@@ -392,5 +466,6 @@ export const WEBCAM_CONSTRAINTS = {
   facingMode: { ideal: "environment" },
 } as const;
 
-/** 세로 화면 안내 배지를 띄울지 판단하는 미디어쿼리. */
-export const PORTRAIT_QUERY = "(orientation: portrait)";
+/** 화면 회전 버튼이 넘기는 각도(도). 90°·270°에서는 컨테이너가 세로 비율이 된다. */
+export const VIEW_ROTATIONS = [0, 90, 180, 270] as const;
+export type ViewRotation = (typeof VIEW_ROTATIONS)[number];

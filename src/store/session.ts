@@ -26,6 +26,12 @@ import type {
   Settings,
 } from "@/lib/types";
 import { clamp } from "@/lib/util";
+import {
+  EMPTY_VLM,
+  loadVlmConfig,
+  saveVlmConfig,
+  type VlmConfig,
+} from "@/lib/vlmClient";
 
 const MAX_STORED_LOGS = 120; // 화면에는 20건만 보이고, 내보내기 대비 조금 더 보관한다
 const MAX_RISK_POINTS = 400;
@@ -51,6 +57,13 @@ interface SessionState {
 
   mockElapsed: number;
   mockPlaying: boolean;
+
+  /** 실시간 분석(VLM) 설정. API 키는 localStorage에만 저장한다. */
+  vlm: VlmConfig;
+  /** 마지막 실시간 로그를 만든 분석기. 화면에 출처를 밝힌다. */
+  liveSource: "heuristic" | "vlm" | null;
+  /** 마지막 VLM 호출 오류(휴리스틱 폴백 중). 성공하면 null. */
+  vlmError: string | null;
 
   /** 샘플 재생 위치(초). 샘플 모드의 모의 판정을 1초 간격으로 밀어 넣는 데 쓴다. */
   sampleElapsed: number;
@@ -79,6 +92,17 @@ interface SessionState {
   resetSample: () => void;
 
   pushLiveLog: (log: SessionLog, judgement: Judgement, caption: Caption) => void;
+
+  /** 휴대폰을 돌리지 않고 영상만 돌려 보기 위한 화면 회전 각도. */
+  viewRotation: 0 | 90 | 180 | 270;
+  rotateView: () => void;
+  resetView: () => void;
+
+  /** 저장된 VLM 설정을 브라우저에서 한 번 읽어 온다(하이드레이션 뒤 호출). */
+  hydrateVlm: () => void;
+  updateVlm: (patch: Partial<VlmConfig>) => void;
+  clearVlmKey: () => void;
+  setVlmError: (message: string | null) => void;
 }
 
 function appendLog(state: SessionState, log: SessionLog) {
@@ -87,7 +111,9 @@ function appendLog(state: SessionState, log: SessionLog) {
 
 function appendRiskPoint(state: SessionState, point: RiskPoint) {
   const floor = point.t - RISK_KEEP_SEC;
-  return [...state.riskSeries, point].filter((p) => p.t >= floor).slice(-MAX_RISK_POINTS);
+  // 같은 초에 휴리스틱과 VLM이 둘 다 들어오면 마지막 값으로 한 점만 남긴다(차트가 세로로 꺾이지 않게).
+  const rest = state.riskSeries.filter((p) => p.t !== point.t);
+  return [...rest, point].filter((p) => p.t >= floor).slice(-MAX_RISK_POINTS);
 }
 
 export const useSessionStore = create<SessionState>()((set, get) => ({
@@ -111,7 +137,13 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   mockElapsed: 0,
   mockPlaying: false,
 
+  vlm: EMPTY_VLM,
+  liveSource: null,
+  vlmError: null,
+
   sampleElapsed: 0,
+
+  viewRotation: 0,
 
   setMode: (mode) =>
     set((state) => {
@@ -128,6 +160,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         latest: null,
         latestCaption: null,
         sampleElapsed: 0,
+        liveSource: null,
+        vlmError: null,
       };
     }),
 
@@ -144,7 +178,6 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     }),
 
   setFile: (file) => set({ file, videoReady: false, roiPreview: null }),
-
   setVideoReady: (ready) => set({ videoReady: ready }),
 
   setRoi: (roi) => set({ roi: normalizeRoi(roi) }),
@@ -288,5 +321,30 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       riskSeries: appendRiskPoint(state, { t: log.t, risk: judgement.risk }),
       latest: judgement,
       latestCaption: caption,
+      liveSource: log.analyzer ?? state.liveSource,
     })),
+
+  rotateView: () =>
+    set((state) => ({
+      viewRotation: ((state.viewRotation + 90) % 360) as 0 | 90 | 180 | 270,
+    })),
+
+  resetView: () => set({ viewRotation: 0 }),
+
+  // localStorage는 브라우저에만 있으므로, 하이드레이션이 끝난 뒤 page.tsx에서 한 번 부른다.
+  hydrateVlm: () => set({ vlm: loadVlmConfig() }),
+
+  updateVlm: (patch) => {
+    const next: VlmConfig = { ...get().vlm, ...patch };
+    saveVlmConfig(next);
+    set({ vlm: next, vlmError: null });
+  },
+
+  clearVlmKey: () => {
+    const next: VlmConfig = { ...get().vlm, apiKey: "" };
+    saveVlmConfig(next);
+    set({ vlm: next, vlmError: null, liveSource: null });
+  },
+
+  setVlmError: (message) => set({ vlmError: message }),
 }));

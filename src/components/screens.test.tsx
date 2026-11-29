@@ -5,8 +5,11 @@ import Home from "@/app/page";
 import { AlertBanner } from "@/components/AlertBanner";
 import { CaptionLog } from "@/components/CaptionLog";
 import { RiskChart } from "@/components/RiskChart";
+import { SettingsPanel } from "@/components/SettingsPanel";
 import { StateBadge } from "@/components/StateBadge";
 import { DEFAULT_ROI, DEFAULT_SETTINGS, DEFAULT_SAMPLE_ID } from "@/lib/config";
+import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
+import { EMPTY_VLM } from "@/lib/vlmClient";
 import { useSessionStore } from "@/store/session";
 
 function resetStore() {
@@ -27,7 +30,46 @@ function resetStore() {
     mockElapsed: 0,
     mockPlaying: false,
     sampleElapsed: 0,
+    vlm: EMPTY_VLM,
+    liveSource: null,
+    vlmError: null,
+    viewRotation: 0,
   });
+  window.localStorage.clear();
+}
+
+/** 실시간(웹캠·파일) 로그 한 줄을 store에 직접 밀어 넣는다. */
+function pushLiveLog(analyzer: "heuristic" | "vlm") {
+  const t = 3;
+  const probs = { S0: 0.04, S1: 0.14, S2: 0.71, S3: 0.09, S4: 0.02 };
+  const caption = {
+    t,
+    stateHint: "S2" as const,
+    evidence: EVIDENCE_BY_STATE.S2,
+    captionKo: "표면 전체에서 큰 기포가 터지고 액면이 요동칩니다.",
+    captionEn: "Large bubbles burst across the surface.",
+    confidence: 0.72,
+  };
+  useSessionStore.getState().pushLiveLog(
+    {
+      id: `live-${analyzer}`,
+      t,
+      state: "S2",
+      stateHint: "S2",
+      risk: 64,
+      probs,
+      confidence: 0.72,
+      captionKo: caption.captionKo,
+      captionEn: caption.captionEn,
+      evidence: caption.evidence,
+      hold: false,
+      captionLatencyMs: analyzer === "vlm" ? 1250 : null,
+      source: "live",
+      analyzer,
+    },
+    { t, state: "S2", risk: 64, probs, hold: false },
+    caption,
+  );
 }
 
 function runMockTo(seconds: number) {
@@ -132,36 +174,100 @@ describe("위험도 차트", () => {
   });
 });
 
-describe("웹캠 세로 화면 안내", () => {
-  it("세로 화면에서는 가로 전환 안내를 띄우고, 닫으면 사라진다", () => {
-    const original = window.matchMedia;
-    window.matchMedia = ((query: string) => ({
-      matches: query.includes("portrait"),
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia;
+describe("화면 회전 버튼", () => {
+  it("폰을 돌리지 않고 영상만 90°씩 돌릴 수 있다", () => {
+    const { container } = render(<Home />);
+    const wrapper = () => container.querySelector("[data-rotation]");
 
-    try {
-      useSessionStore.getState().setMode("webcam");
-      const { container } = render(<Home />);
+    expect(wrapper()?.getAttribute("data-rotation")).toBe("0");
+    fireEvent.click(screen.getByRole("button", { name: "화면 90° 회전" }));
+    expect(wrapper()?.getAttribute("data-rotation")).toBe("90");
+    expect(screen.getByText("지금 90°")).toBeTruthy();
 
-      expect(container.textContent).toContain("가로로 돌리면 더 편하게 볼 수 있어요");
-      fireEvent.click(screen.getByRole("button", { name: "가로 전환 안내 닫기" }));
-      expect(container.textContent).not.toContain("가로로 돌리면 더 편하게 볼 수 있어요");
-    } finally {
-      window.matchMedia = original;
-    }
+    fireEvent.click(screen.getByRole("button", { name: "화면 180° 회전" }));
+    expect(wrapper()?.getAttribute("data-rotation")).toBe("180");
   });
 
-  it("가로 화면에서는 안내를 띄우지 않는다", () => {
+  it("'원래대로'를 누르면 각도가 0으로 돌아간다", () => {
+    const { container } = render(<Home />);
+    fireEvent.click(screen.getByRole("button", { name: "화면 90° 회전" }));
+    fireEvent.click(screen.getByRole("button", { name: "원래대로" }));
+    expect(container.querySelector("[data-rotation]")?.getAttribute("data-rotation")).toBe("0");
+  });
+
+  it("예전 '가로로 돌리면 더 편하게 볼 수 있어요' 배지는 더 이상 뜨지 않는다", () => {
     useSessionStore.getState().setMode("webcam");
     const { container } = render(<Home />);
     expect(container.textContent).not.toContain("가로로 돌리면 더 편하게 볼 수 있어요");
+    expect(container.textContent).toContain("화면 90° 회전");
+  });
+});
+
+describe("VLM 설정", () => {
+  it("제공자를 고르면 기본 모델명이 채워지고 키는 비밀번호 입력으로 받는다", () => {
+    useSessionStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+
+    const provider = container.querySelector("#vlm-provider") as HTMLSelectElement;
+    const model = container.querySelector("#vlm-model") as HTMLInputElement;
+    const key = container.querySelector("#vlm-key") as HTMLInputElement;
+
+    expect(provider.value).toBe("none");
+    expect(key.getAttribute("type")).toBe("password");
+
+    fireEvent.change(provider, { target: { value: "openai" } });
+    expect(model.value).toBe("gpt-4o-mini");
+
+    fireEvent.change(key, { target: { value: "sk-test-1234" } });
+    expect(useSessionStore.getState().vlm.apiKey).toBe("sk-test-1234");
+    // 키는 브라우저 localStorage에만 저장된다
+    expect(window.localStorage.getItem("overflow-alarm:vlm")).toContain("sk-test-1234");
+  });
+
+  it("Gemini를 고르면 gemini-2.0-flash가 기본 모델이다", () => {
+    useSessionStore.setState({ settingsOpen: true });
+    const { container } = render(<SettingsPanel />);
+    fireEvent.change(container.querySelector("#vlm-provider") as HTMLSelectElement, {
+      target: { value: "gemini" },
+    });
+    expect((container.querySelector("#vlm-model") as HTMLInputElement).value).toBe(
+      "gemini-2.0-flash",
+    );
+  });
+
+  it("'키 지우기'는 저장된 키를 지운다", () => {
+    useSessionStore.setState({
+      settingsOpen: true,
+      vlm: { provider: "openai", model: "gpt-4o-mini", apiKey: "sk-test" },
+    });
+    render(<SettingsPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "키 지우기" }));
+    expect(useSessionStore.getState().vlm.apiKey).toBe("");
+  });
+});
+
+describe("실시간 판정 출처 표시", () => {
+  it("상태 배지에 VLM 판정 출처를 밝힌다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushLiveLog("vlm");
+    render(<StateBadge />);
+    expect(screen.getByText("판정 출처 · VLM")).toBeTruthy();
+  });
+
+  it("캡션 로그는 행마다 휴리스틱/VLM을 구분해 보여 준다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushLiveLog("heuristic");
+    pushLiveLog("vlm");
+    const { container } = render(<CaptionLog />);
+    expect(container.textContent).toContain("휴리스틱");
+    expect(container.textContent).toContain("VLM");
+    expect(container.textContent).toContain("최근 2건");
+  });
+
+  it("웹캠·파일 모드가 아니면 모의 데이터 표기를 유지한다", () => {
+    runMockTo(5);
+    render(<StateBadge />);
+    expect(screen.getByText("모의 데이터")).toBeTruthy();
   });
 });
 

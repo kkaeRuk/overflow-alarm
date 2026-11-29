@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { APP, HYSTERESIS_SEC, SETTINGS_BOUNDS, SOFTMAX_TAU } from "@/lib/config";
+import { APP, HYSTERESIS_SEC, SETTINGS_BOUNDS, SOFTMAX_TAU, VLM } from "@/lib/config";
+import { defaultModel, type VlmProvider } from "@/lib/vlmClient";
 import { useSessionStore } from "@/store/session";
 
 function NumberField({
@@ -73,6 +74,10 @@ export function SettingsPanel() {
   const resetSettings = useSessionStore((s) => s.resetSettings);
   const resetRoi = useSessionStore((s) => s.resetRoi);
   const resetMock = useSessionStore((s) => s.resetMock);
+  const vlm = useSessionStore((s) => s.vlm);
+  const updateVlm = useSessionStore((s) => s.updateVlm);
+  const clearVlmKey = useSessionStore((s) => s.clearVlmKey);
+  const vlmError = useSessionStore((s) => s.vlmError);
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -150,7 +155,7 @@ export function SettingsPanel() {
             <NumberField
               id="analysisFps"
               label="프레임 샘플링 주기"
-              hint="영상에서 초당 몇 장을 꺼낼지입니다. 캡션 호출 주기는 3단계에서 따로 제한합니다."
+              hint="영상에서 초당 몇 장을 꺼낼지입니다. VLM 호출은 이와 별개로 2.5초에 한 번만 됩니다."
               value={settings.analysisFps}
               min={SETTINGS_BOUNDS.analysisFps.min}
               max={SETTINGS_BOUNDS.analysisFps.max}
@@ -183,7 +188,108 @@ export function SettingsPanel() {
               </button>
             </div>
             <p className="text-[10px] text-slate-400">
-              설정값은 화면을 새로 고치면 기본값으로 돌아갑니다(1~2단계 범위).
+              기준선·분석 설정은 화면을 새로 고치면 기본값으로 돌아갑니다. 아래 VLM 설정만 브라우저에
+              저장됩니다.
+            </p>
+          </section>
+
+          <section className="space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              VLM 캡션 (선택)
+            </h3>
+            <div>
+              <label htmlFor="vlm-provider" className="text-xs font-semibold text-slate-700">
+                제공자
+              </label>
+              <select
+                id="vlm-provider"
+                className="field mt-1"
+                value={vlm.provider}
+                onChange={(event) => {
+                  const provider = event.target.value as VlmProvider;
+                  const knownDefaults: string[] = [VLM.defaultModel.openai, VLM.defaultModel.gemini];
+                  const keepModel =
+                    vlm.model.trim() !== "" && !knownDefaults.includes(vlm.model.trim());
+                  updateVlm({
+                    provider,
+                    model:
+                      provider === "none"
+                        ? vlm.model
+                        : keepModel
+                          ? vlm.model
+                          : defaultModel(provider),
+                  });
+                }}
+              >
+                {VLM.providers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="vlm-model" className="text-xs font-semibold text-slate-700">
+                모델명
+              </label>
+              <input
+                id="vlm-model"
+                type="text"
+                className="field mt-1 font-mono text-xs"
+                value={vlm.model}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder={
+                  vlm.provider === "none"
+                    ? "제공자를 고르면 기본 모델명이 채워집니다"
+                    : VLM.defaultModel[vlm.provider]
+                }
+                onChange={(event) => updateVlm({ model: event.target.value })}
+                disabled={vlm.provider === "none"}
+              />
+            </div>
+            <div>
+              <label htmlFor="vlm-key" className="text-xs font-semibold text-slate-700">
+                API 키
+              </label>
+              <input
+                id="vlm-key"
+                type="password"
+                className="field mt-1 font-mono text-xs"
+                value={vlm.apiKey}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder={vlm.provider === "none" ? "먼저 제공자를 고르세요" : "제공자 콘솔에서 발급한 키"}
+                onChange={(event) => updateVlm({ apiKey: event.target.value })}
+                disabled={vlm.provider === "none"}
+              />
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={clearVlmKey}
+                  disabled={!vlm.apiKey}
+                >
+                  키 지우기
+                </button>
+                <span className="text-[10px] text-slate-500">
+                  {vlm.provider === "none"
+                    ? "지금은 키 없이 브라우저 안 휴리스틱으로만 판정합니다."
+                    : vlm.apiKey.trim()
+                      ? "2.5초마다 ROI 크롭을 보내 문장을 받습니다. 실패하면 휴리스틱으로 돌아갑니다."
+                      : "키를 넣으면 다음 분석 틱부터 VLM을 함께 씁니다."}
+                </span>
+              </div>
+              {vlmError ? (
+                <p className="mt-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] leading-snug text-amber-900">
+                  마지막 VLM 호출 오류: {vlmError}
+                </p>
+              ) : null}
+            </div>
+            <p className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-snug text-slate-600">
+              이 앱은 GitHub Pages 정적 사이트라 서버가 없습니다. 그래서 키는 <b>이 브라우저의
+              localStorage에만</b> 저장되고, 브라우저에서 제공자 API로 직접 호출합니다. 코드·git에는
+              들어가지 않으며, 공용 PC에서는 키를 넣지 마세요.
             </p>
           </section>
 

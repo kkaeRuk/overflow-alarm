@@ -14,6 +14,7 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
   const latest = useSessionStore((s) => s.latest);
   const caption = useSessionStore((s) => s.latestCaption);
   const mode = useSessionStore((s) => s.mode);
+  const liveSource = useSessionStore((s) => s.liveSource);
 
   if (!latest) {
     if (compact) {
@@ -94,6 +95,18 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             {mode === "mock" ? (
               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
                 {APP.mockBadge}
+              </span>
+            ) : null}
+            {(mode === "webcam" || mode === "file") && liveSource ? (
+              <span
+                className={`rounded px-1.5 py-0.5 font-semibold ${
+                  liveSource === "vlm"
+                    ? "bg-indigo-100 text-indigo-900"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+                title="이 판정을 만든 분석기"
+              >
+                판정 출처 · {liveSource === "vlm" ? "VLM" : "휴리스틱"}
               </span>
             ) : null}
           </dl>
