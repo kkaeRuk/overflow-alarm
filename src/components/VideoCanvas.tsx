@@ -580,8 +580,11 @@ export function VideoCanvas() {
         className="relative w-full shrink-0 overflow-hidden rounded-lg bg-slate-900"
         style={{
           // 90°·270°에서는 컨테이너를 세로 비율로 바꿔, 폰을 돌리지 않아도 크게 보이게 한다.
+          // maxWidth까지 같이 묶어야 데스크톱에서 좌우 검은 여백이 크게 남지 않는다.
           aspectRatio: rotated ? "9 / 16" : "16 / 9",
           maxHeight: rotated ? "72vh" : undefined,
+          maxWidth: rotated ? "calc(72vh * 9 / 16)" : undefined,
+          marginInline: rotated ? "auto" : undefined,
         }}
       >
         <div className="absolute" style={frameStyle}>
@@ -844,7 +847,7 @@ export function VideoCanvas() {
             <span className="rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800">
               모의
             </span>
-          ) : liveRunning && liveSource ? (
+          ) : liveSource ? (
             <span
               className={`rounded px-1 text-[10px] font-semibold ${
                 liveSource === "vlm"
@@ -859,8 +862,10 @@ export function VideoCanvas() {
               {mode === "webcam" || mode === "file" ? "대기" : "실시간 아님"}
             </span>
           )}
-          {liveRunning ? (
-            <span className="ml-auto font-mono text-[10px] text-slate-500">1초마다 분석</span>
+          {mode === "webcam" || mode === "file" ? (
+            <span className="ml-auto font-mono text-[10px] text-slate-500">
+              {liveRunning ? "1초마다 분석" : liveSource ? "마지막 판정" : ""}
+            </span>
           ) : null}
         </div>
         <p className="mt-0.5 text-sm text-slate-800">
