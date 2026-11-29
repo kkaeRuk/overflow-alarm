@@ -273,6 +273,12 @@ export class HeuristicAnalyzer {
 
     const { raw, basis, nearBlack } = decideState(smoothed, brightTrend, this.peakBright);
     const state = nearBlack ? "S0" : this.latch(raw);
+    // 히스테리시스로 직전 단계를 유지하는 동안에는 근거 줄에 그 사실을 붙인다.
+    // (안 그러면 "판정 S2"인데 근거는 탄화라고 적혀 한 줄 안에서 엇갈려 보인다)
+    const basisText =
+      nearBlack || state === raw
+        ? basis
+        : `${basis} · 아직 ${raw}로 단정하지 않고 직전 단계(${state})를 유지하는 중`;
     const metricsOut = { ...metrics, ...smoothed };
 
     const caption = nearBlack
@@ -306,7 +312,7 @@ export class HeuristicAnalyzer {
         motion: Number(metricsOut.motion.toFixed(4)),
         flicker: Number(metricsOut.flicker.toFixed(3)),
       },
-      basis,
+      basis: basisText,
     };
   }
 
