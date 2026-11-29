@@ -313,6 +313,7 @@ export function toLiveLog(entry: LiveEntry, id: string): SessionLog {
     analyzer: entry.source,
     similarities: analysis.similarities,
     embeddingTop: analysis.embeddingTop,
+    basis: analysis.basis,
   };
 }
 

@@ -188,35 +188,37 @@ export function evidenceFromMetrics(metrics: LiveMetrics, state: StateCode): Evi
   };
 }
 
-function captionFor(state: StateCode, metrics: LiveMetrics): { ko: string; en: string } {
-  const motion = percent1(metrics.motion);
-  const bright = percent0(metrics.bright);
-  const dark = percent0(metrics.dark);
+/**
+ * 휴리스틱 폴백 캡션. 화면에는 이 문장이 그대로 올라가므로 실제 냄비를 보며 말하듯 적는다.
+ * 픽셀 비율 같은 수치는 캡션에 넣지 않고 `basis`(판정 근거 줄)와 `metrics`에 남긴다
+ * — 2026-11-29 사용자 요청: "ROI의 66%가 검게 어둡고…" 같은 수치 나열 대신 상황에 맞는 문장.
+ */
+function captionFor(state: StateCode): { ko: string; en: string } {
   switch (state) {
     case "S0":
       return {
-        ko: `ROI 안 움직임이 ${motion}로 거의 없고 밝은 거품도 보이지 않습니다. 잔잔한 상태로 봅니다.`,
-        en: `The ROI barely moves (${motion}) and no bright bubbles are visible, so the water looks still.`,
+        ko: "물 표면이 잔잔하고 기포가 보이지 않습니다. 아직 끓기 전으로 봅니다.",
+        en: "The water looks still with no visible bubbles, so the pot has not started boiling yet.",
       };
     case "S1":
       return {
-        ko: `작은 움직임(${motion})과 밝은 부분(${bright})이 드문드문 보입니다. 예열 단계로 봅니다.`,
-        en: `Small movement (${motion}) and a few bright patches (${bright}) appear, so the pot looks like it is heating up.`,
+        ko: "바닥에서 작은 기포가 하나둘 올라옵니다. 표면이 아직 조용해 예열 단계로 봅니다.",
+        en: "Small bubbles are starting to rise from the bottom while the surface stays calm, so the pot looks like it is heating up.",
       };
     case "S2":
       return {
-        ko: `표면 움직임이 ${motion}로 크고 밝은 기포가 ${bright} 보입니다. 팔팔 끓는 상태로 봅니다.`,
-        en: `Surface movement is high (${motion}) with bright bubbles (${bright}), so the water looks at a rolling boil.`,
+        ko: "물이 팔팔 끓고 있습니다. 큰 기포가 터지고 수면이 요동치며 김이 올라옵니다.",
+        en: "The water is at a rolling boil, with large bubbles bursting, the surface churning, and steam rising.",
       };
     case "S3":
       return {
-        ko: `밝은 거품이 ROI의 ${bright}까지 차올랐고 움직임도 큽니다(${motion}). 넘칠 수 있으니 불을 줄이세요.`,
-        en: `Bright foam fills ${bright} of the ROI with strong movement (${motion}), so it may overflow; turn the heat down.`,
+        ko: "흰 거품이 냄비 테두리까지 차올랐습니다. 넘치기 전에 불을 줄이세요.",
+        en: "White foam has climbed to the rim of the pot, so turn the heat down before it spills over.",
       };
     case "S4":
       return {
-        ko: `ROI의 ${dark}가 검게 어둡고 밝은 기포가 ${bright}로 거의 없습니다. 탄화·연기로 보입니다. 불을 끄세요.`,
-        en: `About ${dark} of the ROI is dark with almost no bright bubbles (${bright}), which suggests charring or smoke; turn the heat off.`,
+        ko: "물기가 거의 다 졸아 냄비 바닥이 드러나고 눌어붙었습니다. 연기가 날 수 있으니 불을 끄고 환기하세요.",
+        en: "Almost all the water has boiled off and the pot bottom is exposed and sticking. Turn the heat off and ventilate in case it starts to smoke.",
       };
   }
 }
@@ -278,7 +280,7 @@ export class HeuristicAnalyzer {
           ko: "ROI가 거의 검습니다. 카메라가 가려졌거나 조명이 꺼진 것 같습니다. 냄비가 보이게 맞춰 주세요.",
           en: "The ROI is almost black. The camera may be covered or the light is off.",
         }
-      : captionFor(state, metricsOut);
+      : captionFor(state);
 
     const confidence = nearBlack
       ? 0.5

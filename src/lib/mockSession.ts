@@ -80,20 +80,23 @@ export const EVIDENCE_BY_STATE: Record<StateCode, Evidence> = {
   },
 };
 
+// 모의 세션의 캡션은 상태 하나에 한 문장이 아니라, 구간별로 여러 문장을 두고 4초마다 번갈아
+// 쓴다(2026-11-29 사용자 요청: 같은 줄이 25초씩 반복되면 기계적으로 읽힌다). 문장에는 픽셀
+// 비율 같은 수치를 넣지 않고, 냄비를 보며 말하듯 보이는 상황만 적는다.
 export const CAPTION_KO_BY_STATE: Record<StateCode, string> = {
-  S0: "물 표면이 잔잔하고 기포나 수증기가 보이지 않는다.",
-  S1: "바닥과 가장자리에서 작은 기포가 드문드문 올라오고 표면은 아직 잔잔하다.",
-  S2: "표면 전체에서 큰 기포가 터지고 액면이 요동치며 수증기 기둥이 올라온다.",
-  S3: "거품층이 테두리에 가까워지고 액면이 부풀었으며 테두리에 물기가 번져 있다.",
-  S4: "물이 거의 다 졸아 냄비 바닥이 드러나고, 눌어붙은 자리에서 회색 연기가 피어오른다.",
+  S0: "물 표면이 잔잔하고 기포가 보이지 않습니다. 아직 끓기 전이라 그대로 두어도 됩니다.",
+  S1: "바닥에서 작은 기포가 하나둘 올라오기 시작했습니다. 표면은 아직 조용한 편입니다.",
+  S2: "물이 팔팔 끓습니다. 큰 기포가 터지고 수면이 요동치며 김이 올라옵니다.",
+  S3: "흰 거품이 냄비 테두리까지 차올랐습니다. 넘치기 전에 불을 줄여 주세요.",
+  S4: "물기가 거의 다 졸아 냄비 바닥이 드러났습니다. 눌어붙은 자리에서 연기가 피어오릅니다.",
 };
 
 export const CAPTION_EN_BY_STATE: Record<StateCode, string> = {
-  S0: "The water surface is still with no visible bubbles or steam.",
-  S1: "Small bubbles rise occasionally from the bottom and edges while the surface stays calm.",
-  S2: "Large bubbles burst across the whole surface, the water rolls, and a steam column rises.",
-  S3: "Foam has climbed near the rim, the surface is swollen, and liquid wets the edge.",
-  S4: "Almost all the water has boiled off and the bottom is exposed, with gray smoke rising from the sticking residue.",
+  S0: "The water surface is still with no bubbles. It has not started boiling yet, so it can be left alone.",
+  S1: "Small bubbles are starting to rise from the bottom. The surface is still fairly calm.",
+  S2: "The water is at a rolling boil: large bubbles burst, the surface churns, and steam rises.",
+  S3: "White foam has climbed to the rim of the pot. Turn the heat down before it spills.",
+  S4: "Almost all the water has boiled off and the bottom is exposed. Smoke is rising from burned residue.",
 };
 
 export const PROBS_BY_STATE: Record<StateCode, Record<StateCode, number>> = {
@@ -127,6 +130,24 @@ export function mockConfidenceAt(t: number): number {
 export function mockLatencyAt(t: number): number {
   const { min, max } = MOCK_CAPTION_LATENCY_MS;
   return Math.round(min + noise(t, 29) * (max - min));
+}
+
+/**
+ * 모의 세션의 관찰 문장. 구간별 문장 목록에서 `captionRotateSec`마다 다음 문장으로 넘어간다.
+ * 같은 줄이 한 구간 내내 반복되지 않게 하려는 것이고, 값은 config.ts의 MOCK_SESSION에만 있다.
+ */
+export function mockCaptionTextAt(t: number): { ko: string; en: string } {
+  const seconds = clamp(t, 0, MOCK_SESSION.durationSec);
+  const segments = MOCK_SESSION.segments;
+  const segment =
+    segments.find((s) => seconds >= s.from && seconds < s.to) ?? segments[segments.length - 1];
+  const index =
+    Math.floor((seconds - segment.from) / MOCK_SESSION.captionRotateSec) %
+    segment.captionsKo.length;
+  return {
+    ko: segment.captionsKo[index],
+    en: segment.captionsEn[index] ?? segment.captionsKo[index],
+  };
 }
 
 /** 상태 하나에 대한 1초 틱. 모의 세션과 샘플 타임라인이 같은 표를 쓴다. */
@@ -190,12 +211,13 @@ export function buildFrameForState(t: number, state: StateCode, options: FrameOp
 
 export function mockCaptionAt(t: number): Caption {
   const state = stateAt(t);
+  const text = mockCaptionTextAt(t);
   return {
     t,
     stateHint: state,
     evidence: EVIDENCE_BY_STATE[state],
-    captionEn: CAPTION_EN_BY_STATE[state],
-    captionKo: CAPTION_KO_BY_STATE[state],
+    captionEn: text.en,
+    captionKo: text.ko,
     confidence: mockConfidenceAt(t),
   };
 }
@@ -218,9 +240,11 @@ export interface MockFrame {
   caption: Caption;
 }
 
-/** 1초 틱에서 store에 밀어 넣을 한 묶음. */
+/** 1초 틱에서 store에 밀어 넣을 한 묶음. 캡션은 구간별 관찰 문장을 번갈아 쓴다. */
 export function buildMockFrame(t: number): MockFrame {
-  return buildFrameForState(t, stateAt(t));
+  const state = stateAt(t);
+  const text = mockCaptionTextAt(t);
+  return buildFrameForState(t, state, { captionKo: text.ko, captionEn: text.en });
 }
 
 /** 0~110초 전체를 미리 만들어 두고 싶을 때(테스트·내보내기 확인용). */

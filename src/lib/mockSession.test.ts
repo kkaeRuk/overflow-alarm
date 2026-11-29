@@ -5,6 +5,7 @@ import {
   PROBS_BY_STATE,
   buildMockFrame,
   buildMockSession,
+  mockCaptionTextAt,
   mockRiskAt,
   stateAt,
 } from "@/lib/mockSession";
@@ -86,9 +87,26 @@ describe("5단계 분류 체계(S0~S4)", () => {
   it("S4 캡션은 졸아듦·눌어붙음·연기를 말하고 근거에 연기가 있다", () => {
     const frame = buildMockFrame(100);
     expect(frame.log.state).toBe("S4");
-    expect(frame.log.captionKo).toContain("졸아");
+    expect(frame.log.captionKo).toMatch(/졸아|눌어붙/);
     expect(frame.log.captionKo).toContain("연기");
     expect(frame.log.evidence.smoke.present).toBe(true);
     expect(frame.log.evidence.potBottom).toBe("blackened");
+  });
+
+  it("모의 캡션은 관찰 문장이고 픽셀 수치(%)를 쓰지 않는다", () => {
+    const frames = buildMockSession();
+    for (const frame of frames) {
+      expect(frame.log.captionKo).not.toContain("%");
+      expect(frame.log.captionKo).not.toContain("ROI");
+      expect(frame.log.captionKo.trim().length).toBeGreaterThan(10);
+    }
+  });
+
+  it("같은 구간에서도 캡션이 몇 초마다 바뀐다", () => {
+    // 0~25초 S0 구간 안에서 최소 세 문장이 번갈아 나온다.
+    const captions = new Set<string>();
+    for (let t = 0; t < 25; t += 1) captions.add(buildMockFrame(t).log.captionKo);
+    expect(captions.size).toBeGreaterThanOrEqual(3);
+    expect(mockCaptionTextAt(0).ko).not.toBe(mockCaptionTextAt(4).ko);
   });
 });

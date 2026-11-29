@@ -174,6 +174,13 @@ export function CaptionLog() {
                           ? "모의 데이터"
                           : `실시간 · ${liveSourceLabel(log.analyzer ?? null, { hasKey, vlmError, embeddingError })}`}
                       </p>
+
+                      {/* 캡션에서 뺄 픽셀 수치는 판정 근거 줄에 그대로 남긴다 */}
+                      {log.basis ? (
+                        <p className="mt-1 rounded bg-white px-1.5 py-1 font-mono text-[10px] leading-snug text-slate-500">
+                          판정 근거 · {log.basis}
+                        </p>
+                      ) : null}
                     </div>
                   ) : null}
                 </button>

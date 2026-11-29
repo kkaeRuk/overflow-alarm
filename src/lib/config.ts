@@ -409,33 +409,28 @@ export const SAMPLES: SampleClip[] = [
     durationSec: 16,
     credit: "영상: Pexels 무료 클립 3컷 편집(Pexels License)",
     sourceUrl: "https://www.pexels.com/video/39336844/",
-    // 끓음 → 물이 줄어듦 → 눌어붙음·연기 → 탄화. 위험도는 62 → 98로 올라간다.
+    // 실제 클립의 컷 경계에 구간을 맞춘다(2026-11-29 다시 쟨 프레임 기준).
+    // 0~6초 끓는 냄비 → 6~11초 눌어붙은 팬에서 연기 → 11~16초 새까맣게 탄 냄비 바닥.
+    // 위험도는 62 → 86 → 98로 올라간다.
     timeline: [
       {
         from: 0,
         to: 6,
         state: "S2",
         risk: 62,
-        captionKo: "물이 팔팔 끓으며 수증기가 크게 올라온다.",
-        captionEn: "The water is at a rolling boil and heavy steam rises from the pot.",
+        captionKo: "작은 냄비의 물이 보글보글 끓고 있습니다. 기포가 올라오고 김이 가늘게 피어오릅니다.",
+        captionEn:
+          "Water is bubbling in a small pot on the stove, with thin steam rising from the surface.",
       },
       {
         from: 6,
-        to: 9,
-        state: "S2",
-        risk: 78,
-        captionKo: "거품이 잦아들고 액면이 눈에 띄게 줄어 바닥이 드러나기 시작한다.",
-        captionEn: "The foam is settling and the water level has dropped visibly, exposing the bottom.",
-      },
-      {
-        from: 9,
-        to: 13,
+        to: 11,
         state: "S4",
-        risk: 89,
+        risk: 86,
         captionKo:
-          "물기가 거의 말라 바닥이 드러나고, 눌어붙은 자리에서 회색 연기가 피어오른다.",
+          "물기가 거의 사라진 냄비에서 연기가 피어오릅니다. 바닥에는 눌어붙은 자국이 남아 있습니다.",
         captionEn:
-          "Almost all the water has boiled off, the bottom is exposed, and gray smoke rises from the sticking residue.",
+          "The pot has boiled nearly dry and smoke is rising from the burned residue on the bottom.",
         evidence: {
           bubbles: { size: "none", density: "none" },
           surface: "still",
@@ -447,12 +442,23 @@ export const SAMPLES: SampleClip[] = [
         },
       },
       {
-        from: 13,
+        from: 11,
         to: 16,
         state: "S4",
         risk: 98,
-        captionKo: "냄비 바닥이 새까맣게 탄화되어 검은 연기가 계속 올라온다.",
-        captionEn: "The bottom of the pot is charred black and dark smoke keeps rising.",
+        captionKo:
+          "냄비 바닥이 새까맣게 탄화되었습니다. 탄 자리가 파란 불꽃 위에 그대로 드러나 있습니다.",
+        captionEn:
+          "The bottom of the pot is charred black and sits exposed over the blue gas flame.",
+        evidence: {
+          bubbles: { size: "none", density: "none" },
+          surface: "still",
+          foamHeight: "none",
+          steam: "none",
+          smoke: { present: false, color: "none" },
+          potBottom: "blackened",
+          spill: { present: false, location: "none" },
+        },
       },
     ],
   },
@@ -479,18 +485,111 @@ export function findSample(id: string): SampleClip | undefined {
   return SAMPLES.find((s) => s.id === id);
 }
 
-/** 모의 세션 구간(설계서 §4.3 + 11/28 탄화 단계 추가).
- *  0~25 S0 → 25~45 S1 → 45~70 S2 → 70~85 S3 → 85~95 S2(물이 줄어듦) → 95~110 S4(탄화) */
+/**
+ * 모의 세션 구간(설계서 §4.3 + 11/28 탄화 단계 추가).
+ *  0~25 S0 → 25~45 S1 → 45~70 S2 → 70~85 S3 → 85~95 S2(물이 줄어듦) → 95~110 S4(탄화)
+ *
+ * 구간마다 관찰 문장을 여러 개 두고 `captionRotateSec`마다 번갈아 쓴다. 상태 하나에
+ * 문장 하나만 두면 같은 줄이 25초 동안 그대로 반복되어 기계적으로 읽혀서(2026-11-29 사용자 지적)
+ * 실제로 냄비를 보며 말하는 것처럼 문장을 나눴다. 문장에는 픽셀 비율 같은 수치를 넣지 않는다
+ * — 수치는 판정 근거(evidence·basis) 쪽에 남기고, 캡션은 보이는 상황만 말한다.
+ */
 export const MOCK_SESSION = {
   durationSec: 110,
   tickMs: 1000,
+  /** 같은 구간 안에서 관찰 문장을 바꾸는 간격(초) */
+  captionRotateSec: 4,
   segments: [
-    { from: 0, to: 25, state: "S0" as StateCode },
-    { from: 25, to: 45, state: "S1" as StateCode },
-    { from: 45, to: 70, state: "S2" as StateCode },
-    { from: 70, to: 85, state: "S3" as StateCode },
-    { from: 85, to: 95, state: "S2" as StateCode },
-    { from: 95, to: 110, state: "S4" as StateCode },
+    {
+      from: 0,
+      to: 25,
+      state: "S0" as StateCode,
+      captionsKo: [
+        "물 표면이 잔잔하고 기포가 보이지 않습니다. 아직 끓기 전이라 그대로 두어도 됩니다.",
+        "냄비 속이 조용합니다. 수면이 평평하고 김도 거의 올라오지 않습니다.",
+        "물이 데워지기 전이라 표면이 가만히 있습니다. 넘칠 기미는 없습니다.",
+      ],
+      captionsEn: [
+        "The water surface is still with no bubbles. It has not started boiling yet, so it can be left alone.",
+        "The pot is quiet: the surface is flat and almost no steam is rising.",
+        "The surface is calm before heating. There is no sign of it boiling over.",
+      ],
+    },
+    {
+      from: 25,
+      to: 45,
+      state: "S1" as StateCode,
+      captionsKo: [
+        "바닥에서 작은 기포가 하나둘 올라오기 시작했습니다. 표면은 아직 조용한 편입니다.",
+        "가장자리에 잔기포가 맺혔습니다. 물이 데워지는 중이라 조금만 지켜보면 좋겠습니다.",
+        "작은 기포가 드문드문 올라옵니다. 아직 넘칠 만큼 부풀지는 않았습니다.",
+      ],
+      captionsEn: [
+        "Small bubbles are starting to rise from the bottom. The surface is still fairly calm.",
+        "Fine bubbles have formed along the edge. The water is heating up, so it is worth a quick look.",
+        "A few small bubbles rise now and then. The surface has not swollen enough to spill.",
+      ],
+    },
+    {
+      from: 45,
+      to: 70,
+      state: "S2" as StateCode,
+      captionsKo: [
+        "물이 팔팔 끓습니다. 큰 기포가 터지고 수면이 요동치며 김이 올라옵니다.",
+        "끓는 기포가 수면 전체에서 터집니다. 거품은 아직 테두리까지 오르지 않았습니다.",
+        "물이 크게 끓고 있습니다. 김이 올라오고 수면이 계속 흔들립니다.",
+      ],
+      captionsEn: [
+        "The water is at a rolling boil: large bubbles burst, the surface churns, and steam rises.",
+        "Bubbles are bursting across the whole surface. The foam has not reached the rim yet.",
+        "The water is boiling hard, with steam rising and the surface moving constantly.",
+      ],
+    },
+    {
+      from: 70,
+      to: 85,
+      state: "S3" as StateCode,
+      captionsKo: [
+        "흰 거품이 냄비 벽을 타고 테두리까지 차올랐습니다. 넘치기 전에 불을 줄여 주세요.",
+        "거품이 부풀어 수면이 냄비 위쪽까지 올라왔습니다. 지금 불을 줄이지 않으면 넘칩니다.",
+        "테두리에 거품이 닿을 만큼 올라왔습니다. 냄비를 옮기거나 불을 낮춰 주세요.",
+      ],
+      captionsEn: [
+        "White foam has climbed the pot wall to the rim. Turn the heat down before it spills.",
+        "The foam has swollen and the surface has risen high in the pot. It will overflow unless the heat is lowered now.",
+        "The foam has reached the rim. Move the pot or lower the heat.",
+      ],
+    },
+    {
+      from: 85,
+      to: 95,
+      state: "S2" as StateCode,
+      captionsKo: [
+        "거품이 잦아들고 수면이 내려갔습니다. 물이 줄어든 것으로 보입니다.",
+        "끓는 기포는 남아 있지만 거품 높이는 낮아졌습니다. 물이 꽤 졸았습니다.",
+        "수면이 내려앉았습니다. 바닥이 드러나기 시작하니 불을 조금 낮춰도 됩니다.",
+      ],
+      captionsEn: [
+        "The foam has settled and the surface has dropped. The water looks reduced.",
+        "Bubbles are still bursting but the foam is lower. Quite a lot of water has boiled off.",
+        "The surface has fallen and the bottom is starting to show. The heat can come down a little.",
+      ],
+    },
+    {
+      from: 95,
+      to: 110,
+      state: "S4" as StateCode,
+      captionsKo: [
+        "물기가 거의 다 졸아 냄비 바닥이 드러났습니다. 눌어붙은 자리에서 연기가 피어오릅니다.",
+        "냄비 바닥이 검게 변하며 눌어붙고 있습니다. 연기가 올라오니 불을 끄고 환기하세요.",
+        "물이 거의 남지 않아 바닥이 탔습니다. 탄 자리에서 연기가 나니 지금 불을 끄셔야 합니다.",
+      ],
+      captionsEn: [
+        "Almost all the water has boiled off and the bottom is exposed. Smoke is rising from burned residue.",
+        "The bottom of the pot is turning black and sticking. Turn the heat off and ventilate.",
+        "There is almost no water left and the bottom has burned. Smoke is rising, so turn the heat off now.",
+      ],
+    },
   ],
 } as const;
 
@@ -540,7 +639,7 @@ export const HELP_TEXT = {
   mockVideoMissing:
     "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
   mockVideoNote:
-    "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립을 반복 재생합니다. 화면의 위험도·캡션은 모의 데이터입니다.",
+    "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립(12초)을 반복 재생합니다. 화면의 위험도·캡션은 110초 모의 각본을 따라가므로 영상과 단계가 정확히 겹치지는 않습니다.",
 } as const;
 
 /** 웹캠 요청 제원. 휴대폰 세로 화면에서도 16:9 가로 프레임이 먼저 열리게 한다. */

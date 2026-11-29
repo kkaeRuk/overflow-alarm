@@ -150,6 +150,21 @@ describe("오프라인 휴리스틱 판정", () => {
     expect(analysis.metrics.motion).toBe(0);
   });
 
+  it("휴리스틱 캡션은 상황 문장이고, 픽셀 수치는 판정 근거(basis)에 남긴다", () => {
+    const analyzer = new HeuristicAnalyzer();
+    let analysis = feed(analyzer, () => makeFrame(120), 3);
+    for (const caption of [analysis.captionKo, analysis.captionEn]) {
+      expect(caption).not.toContain("%");
+      expect(caption).not.toContain("ROI");
+    }
+    // 같은 화면에서 계산한 값은 근거 줄에 그대로 남아 있어야 한다.
+    expect(analysis.basis).toContain("%");
+
+    analysis = feed(analyzer, (i) => bandFrame(i % 2 === 0 ? 4 : 16, 12, 255), 6);
+    expect(analysis.captionKo).not.toContain("%");
+    expect(analysis.basis).toContain("%");
+  });
+
   it("근거 필드는 판정 상태와 맞게 채워진다", () => {
     const evidence = evidenceFromMetrics(
       { meanLum: 80, bright: 0.3, dark: 0.05, motion: 0.06, flicker: 0.4 },

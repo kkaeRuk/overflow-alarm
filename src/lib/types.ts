@@ -88,6 +88,11 @@ export interface SessionLog {
   similarities?: Record<StateCode, number>;
   /** 임베딩 판정일 때: 확률 최상위 상태(판정 보류면 state와 다를 수 있다) */
   embeddingTop?: StateCode;
+  /**
+   * 판정을 이끈 근거 한 줄(실시간 로그에서만). 캡션에는 수치를 넣지 않으므로
+   * 픽셀 비율 같은 계산값은 이 줄에 남기고 근거를 펼칠 때 보여 준다.
+   */
+  basis?: string;
 }
 
 /** ROI는 정규화 좌표(0~1). 해상도가 바뀌어도 그대로 쓸 수 있게 하기 위함. */
