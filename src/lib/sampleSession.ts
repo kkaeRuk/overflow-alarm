@@ -1,5 +1,5 @@
 // 샘플 모드의 모의 판정 타임라인.
-// 04_scorched처럼 '단계가 바뀌는 과정'을 보여 주는 클립은 재생과 함께
+// 타임라인이 붙은 클립(01_preheat·02_boil)은 재생과 함께
 // 1초마다 모의 캡션·위험도를 로그에 쌓는다. 영상은 실제, 판정은 모의다.
 
 import type { SampleClip, SampleSegment } from "./config";

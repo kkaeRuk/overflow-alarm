@@ -372,8 +372,8 @@ export interface SampleClip {
   durationSec?: number;
   /**
    * 샘플 모드에서도 모의 캡션·위험 점수를 흘려 보내기 위한 구간표.
-   * 실제 추론 결과가 아니라, 04_scorched처럼 '단계가 바뀌는 과정'을 화면에서
-   * 보여 주기 위한 모의 타임라인이다. 3단계에서 실 추론이 붙으면 이 표를 대신 쓴다.
+   * 실제 추론 결과가 아니라, 클립의 단계를 화면에서 함께 보여 주기 위한 모의 타임라인이다.
+   * 단일 장면 클립은 클립 전체를 덮는 구간 하나만 둔다. 3단계에서 실 추론이 붙으면 이 표를 대신 쓴다.
    */
   timeline?: SampleSegment[];
   credit?: string;
@@ -406,78 +406,64 @@ export const MOCK_VIDEO = {
 } as const;
 
 /**
- * 샘플 탭에 보여 줄 클립. 발표에서 보여 줄 핵심 두 장면(넘침 직전 → 탄화)만 남긴다.
- * 파일명 규칙(설계서 §6.2)은 그대로 두고, 나머지 상태(00·01·02·오탐)는 촬영본이 들어오면 다시 넣는다.
+ * 샘플 탭에 보여 줄 클립. 컷이 바뀌지 않아 한 장면을 끝까지 볼 수 있는 세 클립만 둔다
+ * (예열·잔기포 S1 → 팔팔 끓음 S2 → 넘침 직전 S3). 파일명 규칙(설계서 §6.2)은 그대로 두고,
+ * 나머지 상태(00·탄화·오탐)는 촬영본이 들어오면 다시 넣는다.
+ *
+ * 01_preheat는 2026-11-29에 04_scorched.mp4의 첫 컷(작은 냄비에서 물이 데워지는 장면)만
+ * 잘라 낸 것이고, 02_boil은 모의 탭이 쓰는 끓는 물 클립을 같은 파일로 그대로 가리킨다(중복 저장 없음).
  */
 export const SAMPLES: SampleClip[] = [
+  {
+    id: "01_preheat",
+    label: "01_preheat · 예열·잔기포",
+    path: "/samples/01_preheat.mp4",
+    note: "단일 컷 5.5초(무료 스톡 첫 장면)",
+    expectedState: "S1",
+    durationSec: 5.5,
+    credit: "영상: Pexels 무료 클립(Pexels License)",
+    sourceUrl: "https://www.pexels.com/video/39336844/",
+    // 한 장면이 이어지므로 구간을 나누지 않는다. 위험도는 휴리스틱의 S1 기본값(HEURISTIC_RISK)과 같다.
+    timeline: [
+      {
+        from: 0,
+        to: 5.5,
+        state: "S1",
+        risk: 34,
+        captionKo: "작은 냄비 바닥에서 기포가 올라오며 물이 데워지고 있습니다.",
+        captionEn:
+          "Small bubbles are rising from the bottom of the small pot as the water heats up.",
+      },
+    ],
+  },
+  {
+    id: "02_boil",
+    label: "02_boil · 팔팔 끓음",
+    path: "/samples/mock_boiling.mp4",
+    note: "모의 탭과 같은 12초 끓는 물 클립(파일 공유)",
+    expectedState: "S2",
+    durationSec: 12.4,
+    credit: "영상: Pexels 무료 클립(Pexels License)",
+    sourceUrl: "https://www.pexels.com/video/20711894/",
+    // 위험도는 휴리스틱의 S2 기본값(HEURISTIC_RISK)과 같다.
+    timeline: [
+      {
+        from: 0,
+        to: 12.4,
+        state: "S2",
+        risk: 58,
+        captionKo: "물이 팔팔 끓으며 수면 전체에서 기포가 터지고 김이 올라옵니다.",
+        captionEn:
+          "The water is at a rolling boil, with bubbles bursting across the whole surface and steam rising.",
+      },
+    ],
+  },
   {
     id: "03_overflow",
     label: "03_overflow · 넘침 직전",
     path: "/samples/03_overflow.mp4",
     note: "무료 스톡 클립(12초, 촬영본 전 임시)",
     expectedState: "S3",
-  },
-  {
-    id: "04_scorched",
-    label: "04_scorched · 물 증발·냄비 탐",
-    path: "/samples/04_scorched.mp4",
-    note: "졸아 눌어붙고 연기 나는 클립(16초, 스톡 3컷 편집)",
-    expectedState: "S4",
-    durationSec: 16,
-    credit: "영상: Pexels 무료 클립 3컷 편집(Pexels License)",
-    sourceUrl: "https://www.pexels.com/video/39336844/",
-    // 실제 클립의 컷 경계에 구간을 맞춘다(2026-11-29 다시 쟨 프레임 기준).
-    // 0~6초 끓는 냄비 → 6~11초 눌어붙은 팬에서 연기 → 11~16초 새까맣게 탄 냄비 바닥.
-    // 위험도는 62 → 86 → 98로 올라간다.
-    timeline: [
-      {
-        from: 0,
-        to: 6,
-        state: "S2",
-        risk: 62,
-        captionKo: "작은 냄비의 물이 보글보글 끓고 있습니다. 기포가 올라오고 김이 가늘게 피어오릅니다.",
-        captionEn:
-          "Water is bubbling in a small pot on the stove, with thin steam rising from the surface.",
-      },
-      {
-        from: 6,
-        to: 11,
-        state: "S4",
-        risk: 86,
-        captionKo:
-          "물기가 거의 사라진 냄비에서 연기가 피어오릅니다. 바닥에는 눌어붙은 자국이 남아 있습니다.",
-        captionEn:
-          "The pot has boiled nearly dry and smoke is rising from the burned residue on the bottom.",
-        evidence: {
-          bubbles: { size: "none", density: "none" },
-          surface: "still",
-          foamHeight: "none",
-          steam: "thin",
-          smoke: { present: true, color: "gray" },
-          potBottom: "darkening",
-          spill: { present: false, location: "none" },
-        },
-      },
-      {
-        from: 11,
-        to: 16,
-        state: "S4",
-        risk: 98,
-        captionKo:
-          "냄비 바닥이 새까맣게 탄화되었습니다. 탄 자리가 파란 불꽃 위에 그대로 드러나 있습니다.",
-        captionEn:
-          "The bottom of the pot is charred black and sits exposed over the blue gas flame.",
-        evidence: {
-          bubbles: { size: "none", density: "none" },
-          surface: "still",
-          foamHeight: "none",
-          steam: "none",
-          smoke: { present: false, color: "none" },
-          potBottom: "blackened",
-          spill: { present: false, location: "none" },
-        },
-      },
-    ],
   },
 ];
 

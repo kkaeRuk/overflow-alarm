@@ -497,7 +497,7 @@ export function VideoCanvas() {
   }, [liveRunning, mode]);
 
   // 샘플 모드(타임라인 데모): 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
-  // 타임라인이 있는 클립(04_scorched)에서만 값이 생기고, 나머지는 재생만 한다.
+  // 타임라인이 있는 클립(01_preheat·02_boil)에서만 값이 생기고, 나머지는 재생만 한다.
   // '실시간 VLM 분석'을 켰을 때는 위 파이프라인이 대신하므로 여기서는 쌓지 않는다.
   useEffect(() => {
     if (mode !== "sample" || !videoReady || sampleLive) return;
@@ -1191,7 +1191,7 @@ export function VideoCanvas() {
       {mode === "sample" ? (
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
           {sampleLive ? `${HELP_TEXT.sampleLive} ` : `${HELP_TEXT.sampleSimulated} `}
-          지금 들어 있는 03·04 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+          지금 들어 있는 {SAMPLES.map((clip) => clip.id.slice(0, 2)).join("·")} 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
           {sample?.credit ? (
             <>
               {" "}

@@ -152,13 +152,13 @@ describe("캡션 로그", () => {
     expect(container.textContent).toMatch(/\d\.\ds/);
   });
 
-  it("04_scorched 샘플을 재생하면 탄화 문장이 로그에 쌓인다", () => {
+  it("01_preheat 샘플을 재생하면 예열 문장이 로그에 쌓인다", () => {
     useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("04_scorched");
-    useSessionStore.getState().recordSampleTick(14);
+    useSessionStore.getState().setSampleId("01_preheat");
+    useSessionStore.getState().recordSampleTick(2);
 
     const { container } = render(<CaptionLog />);
-    expect(container.textContent).toContain("탄화");
+    expect(container.textContent).toContain("기포");
     expect(container.textContent).toContain("최근 1건");
   });
 });
@@ -361,23 +361,23 @@ describe("탐색 바·건너뛰기·배속", () => {
 
   it("탐색 바로 옮기면 샘플 판정이 그 지점 단계로 맞춰진다", () => {
     useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("04_scorched");
+    useSessionStore.getState().setSampleId("01_preheat");
     const { container } = render(<Home />);
 
     // jsdom에는 실제 메타데이터가 없어 재생 길이를 직접 알려 준다(실브라우저는 loadedmetadata).
     const video = container.querySelector("video") as HTMLVideoElement;
-    Object.defineProperty(video, "duration", { value: 16, configurable: true });
+    Object.defineProperty(video, "duration", { value: 5.5, configurable: true });
     fireEvent.loadedMetadata(video);
-    expect(container.textContent).toContain("00:00 / 00:16");
+    expect(container.textContent).toContain("00:00 / 00:05");
 
     fireEvent.change(screen.getByRole("slider", { name: "재생 위치" }), {
-      target: { value: "12" },
+      target: { value: "3" },
     });
 
     const state = useSessionStore.getState();
-    expect(state.latest?.state).toBe("S4");
-    expect(state.logs.at(-1)?.t).toBe(12);
-    expect(container.textContent).toContain("00:12 / 00:16");
+    expect(state.latest?.state).toBe("S1");
+    expect(state.logs.at(-1)?.t).toBe(3);
+    expect(container.textContent).toContain("00:03 / 00:05");
   });
 });
 

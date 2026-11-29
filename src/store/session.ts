@@ -420,7 +420,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       if (state.mode !== "sample") return state;
       const clip = findSample(state.sampleId);
       if (!clip?.timeline) return state;
-      const lastSec = Math.max(0, sampleDuration(clip) - 1);
+      // 클립 길이가 5.5·12.4초처럼 소수여도 마지막 로그는 정수 초로 남도록,
+      // 클립 안에 들어오는 마지막 정수 초(내림)를 쓴다.
+      const lastSec = Math.max(0, Math.ceil(sampleDuration(clip)) - 1);
       const t = Math.min(Math.max(0, Math.floor(videoSeconds)), lastSec);
       const frame = buildSampleFrame(clip, t);
       if (!frame) return state;

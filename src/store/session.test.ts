@@ -217,14 +217,14 @@ describe("모의 세션 탐색 바", () => {
   });
 });
 
-describe("샘플 모드의 모의 판정(04_scorched)", () => {
-  function selectScorched() {
+describe("샘플 모드의 모의 판정(01_preheat·02_boil)", () => {
+  function selectSample(id: string) {
     useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("04_scorched");
+    useSessionStore.getState().setSampleId(id);
   }
 
   it("재생 위치에 따라 1초에 한 줄씩 쌓인다", () => {
-    selectScorched();
+    selectSample("02_boil");
     useSessionStore.getState().recordSampleTick(1.2);
     useSessionStore.getState().recordSampleTick(2.9);
 
@@ -237,7 +237,7 @@ describe("샘플 모드의 모의 판정(04_scorched)", () => {
   });
 
   it("같은 초에 여러 번 들어와도 로그는 한 건만 늘어난다", () => {
-    selectScorched();
+    selectSample("02_boil");
     useSessionStore.getState().recordSampleTick(4.1);
     useSessionStore.getState().recordSampleTick(4.6);
     useSessionStore.getState().recordSampleTick(4.9);
@@ -245,27 +245,28 @@ describe("샘플 모드의 모의 판정(04_scorched)", () => {
     expect(useSessionStore.getState().logs).toHaveLength(1);
   });
 
-  it("후반부에는 S4(탄화 위험)로 판정되고 위험도가 90 이상이다", () => {
-    selectScorched();
-    useSessionStore.getState().recordSampleTick(14);
+  it("01_preheat는 클립 끝까지 S1(예열)로 남는다", () => {
+    selectSample("01_preheat");
+    useSessionStore.getState().recordSampleTick(4.9);
 
     const state = useSessionStore.getState();
-    expect(state.latest?.state).toBe("S4");
-    expect(state.latest?.risk).toBeGreaterThanOrEqual(90);
-    expect(state.latestCaption?.captionKo).toContain("탄화");
+    expect(state.latest?.state).toBe("S1");
+    expect(state.latest?.risk).toBeGreaterThanOrEqual(29);
+    expect(state.latest?.risk).toBeLessThanOrEqual(39);
+    expect(state.latestCaption?.captionKo).toContain("기포");
   });
 
   it("클립 길이를 넘어가면 더 쌓지 않는다", () => {
-    selectScorched();
-    useSessionStore.getState().recordSampleTick(16);
+    selectSample("01_preheat");
+    useSessionStore.getState().recordSampleTick(6);
     useSessionStore.getState().recordSampleTick(30);
 
     expect(useSessionStore.getState().logs).toHaveLength(0);
   });
 
   it("다른 클립으로 바꾸면 이전 로그·판정이 비워진다", () => {
-    selectScorched();
-    useSessionStore.getState().recordSampleTick(14);
+    selectSample("02_boil");
+    useSessionStore.getState().recordSampleTick(8);
     useSessionStore.getState().setSampleId("03_overflow");
 
     const state = useSessionStore.getState();
@@ -275,8 +276,7 @@ describe("샘플 모드의 모의 판정(04_scorched)", () => {
   });
 
   it("타임라인이 없는 클립은 모의 판정을 쌓지 않는다", () => {
-    useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("03_overflow");
+    selectSample("03_overflow");
     useSessionStore.getState().recordSampleTick(2);
 
     expect(useSessionStore.getState().logs).toHaveLength(0);
@@ -284,26 +284,26 @@ describe("샘플 모드의 모의 판정(04_scorched)", () => {
 });
 
 describe("탐색 바로 위치를 옮겼을 때", () => {
-  function selectScorched() {
+  function selectSample(id: string) {
     useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("04_scorched");
+    useSessionStore.getState().setSampleId(id);
   }
 
   it("샘플 타임라인은 이동한 지점의 단계로 바로 맞춰진다", () => {
-    selectScorched();
+    selectSample("02_boil");
     useSessionStore.getState().syncSamplePosition(10.6);
 
     const state = useSessionStore.getState();
-    expect(state.latest?.state).toBe("S4");
-    expect(state.latest?.risk).toBeGreaterThanOrEqual(85);
+    expect(state.latest?.state).toBe("S2");
+    expect(state.latest?.risk).toBeGreaterThanOrEqual(53);
     expect(state.sampleElapsed).toBe(11);
     expect(state.logs).toHaveLength(1);
     expect(state.logs[0].t).toBe(10);
   });
 
   it("뒤로 감으면 그 뒤(미래)의 로그·차트를 지운다", () => {
-    selectScorched();
-    for (const t of [1, 2, 3, 12, 14]) useSessionStore.getState().recordSampleTick(t);
+    selectSample("02_boil");
+    for (const t of [1, 2, 3, 9, 11]) useSessionStore.getState().recordSampleTick(t);
     expect(useSessionStore.getState().logs).toHaveLength(5);
 
     useSessionStore.getState().syncSamplePosition(2);
@@ -315,16 +315,16 @@ describe("탐색 바로 위치를 옮겼을 때", () => {
     expect(state.sampleElapsed).toBe(3);
   });
 
-  it("끝을 넘는 위치는 마지막 초로 잘린다", () => {
-    selectScorched();
+  it("끝을 넘는 위치는 마지막 정수 초로 잘린다", () => {
+    selectSample("01_preheat");
     useSessionStore.getState().syncSamplePosition(999);
-    expect(useSessionStore.getState().latest?.state).toBe("S4");
-    expect(useSessionStore.getState().logs[0].t).toBe(15);
+    expect(useSessionStore.getState().latest?.state).toBe("S1");
+    // 5.5초 클립이라 마지막으로 볼 수 있는 정수 초는 5초다(로그 시간이 4.5처럼 소수로 남지 않는다).
+    expect(useSessionStore.getState().logs[0].t).toBe(5);
   });
 
   it("타임라인이 없는 클립에서는 아무 일도 하지 않는다", () => {
-    useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("03_overflow");
+    selectSample("03_overflow");
     useSessionStore.getState().syncSamplePosition(3);
     expect(useSessionStore.getState().logs).toHaveLength(0);
     expect(useSessionStore.getState().latest).toBeNull();
@@ -334,8 +334,8 @@ describe("탐색 바로 위치를 옮겼을 때", () => {
 describe("샘플 실시간 분석 전환", () => {
   it("실시간 분석을 켜면 이전 모의 타임라인 로그를 비운다", () => {
     useSessionStore.getState().setMode("sample");
-    useSessionStore.getState().setSampleId("04_scorched");
-    useSessionStore.getState().recordSampleTick(14);
+    useSessionStore.getState().setSampleId("02_boil");
+    useSessionStore.getState().recordSampleTick(8);
     expect(useSessionStore.getState().logs).toHaveLength(1);
 
     useSessionStore.getState().setSampleLive(true);
