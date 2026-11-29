@@ -8,10 +8,10 @@ export const APP = {
   subtitle: "카메라가 끓는 상태를 문장으로 읽고, 의미로 판정합니다",
   stage: "3단계",
   stageNote:
-    "웹캠·파일은 1초마다 실시간 분석(오프라인 휴리스틱 + 선택 VLM)합니다. 모의 세션·샘플의 판정은 여전히 모의 데이터입니다.",
+    "웹캠·파일·샘플(실시간 분석)은 1초마다 ROI를 분석합니다. 설정에 VLM 키를 넣으면 VLM 캡션 + 의미 임베딩 유사도로 판정하고, 키가 없을 때만 오프라인 휴리스틱으로 폴백합니다. 모의 세션과 샘플의 타임라인 데모는 모의 데이터입니다.",
   mockBadge: "모의 데이터",
   liveNote:
-    "웹캠·파일 모드는 ROI를 1초마다 분석합니다. 기본은 브라우저 안에서 도는 오프라인 휴리스틱이고, 설정에 VLM 키를 넣으면 2.5초마다 VLM 문장을 덧붙입니다. 정확도·지연은 아직 측정하지 않았습니다.",
+    "ROI를 1초마다 분석합니다. 설정에 VLM 키를 넣으면 2.5초마다 캡션을 받아 그 문장을 의미 임베딩으로 5개 상태 프로토타입과 비교해 판정합니다(판정 출처 · VLM + 임베딩). 키가 없거나 호출이 실패할 때만 브라우저 안 휴리스틱으로 폴백합니다. 정확도·지연은 아직 측정하지 않았습니다.",
 } as const;
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -30,7 +30,12 @@ export const SETTINGS_BOUNDS = {
 
 /** 판정 규칙 초기값(설계서 §3.3). 3단계에서 risk.ts가 이 값을 읽는다. */
 export const HYSTERESIS_SEC = { enter: 1.5, exit: 3 } as const;
-export const SOFTMAX_TAU = 0.05;
+/**
+ * softmax 온도. 설계서 §3.3의 초기값은 0.05였지만, 실제 캡션·프로토타입 문장 임베딩의
+ * 코사인 유사도가 좁은 구간(대략 0.2~0.8)에 몰려 0.05에서는 거의 one-hot이 된다. 0.07로
+ * 조금 늘려 5단계 확률이 화면에서 읽히게 했다(성능 수치가 아니라 표시 해상도 설정값).
+ */
+export const SOFTMAX_TAU = 0.07;
 export const PROB_SMOOTHING_WINDOW = 3;
 export const MOTION_GATE_LOW = 6;
 
@@ -105,6 +110,46 @@ export const VLM = {
   storageKey: "overflow-alarm:vlm",
   openaiUrl: "https://api.openai.com/v1/chat/completions",
   geminiUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+} as const;
+
+/**
+ * 의미 임베딩 설정(설계서 §3.4 (D)). VLM과 같은 제공자·같은 키를 쓴다.
+ * 캡션 문장을 임베딩해 5개 상태 프로토타입 문장과 코사인 유사도로 비교하고,
+ * softmax(sim / τ)로 확률 분포를 만든다.
+ */
+export const EMBEDDING = {
+  models: { openai: "text-embedding-3-small", gemini: "text-embedding-004" } as const,
+  openaiUrl: "https://api.openai.com/v1/embeddings",
+  geminiUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+  /** 한 번의 호출 제한 시간(ms) */
+  timeoutMs: 8000,
+  /**
+   * 판정 보류(VLM state_hint ≠ 임베딩 최상위)일 때 적용하는 위험도 상한(설계서 §3.6).
+   * 단, 두 후보 중 하나라도 S3·S4면 상한을 적용하지 않는다(위험을 낮춰 보이지 않기 위해).
+   */
+  holdRiskCap: 79,
+} as const;
+
+/**
+ * 상태별 위험도 가중치. risk = 100 × Σ(weight_k × prob_k).
+ * 설계서 §3.3의 `risk_base = 100 × (1.00·p3 + 0.45·p2 + 0.10·p1)`을 5단계로 늘린 값이다.
+ */
+export const EMBEDDING_RISK_WEIGHTS: Record<StateCode, number> = {
+  S0: 0.1,
+  S1: 0.3,
+  S2: 0.6,
+  S3: 0.95,
+  S4: 1,
+};
+
+/** 샘플·파일 모드의 재생 컨트롤(탐색 바·건너뛰기·배속). */
+export const PLAYBACK = {
+  /** 배속 버튼에 보이는 값. 첫 값이 기본(1x). */
+  speeds: [1, 1.5, 2] as const,
+  /** 건너뛰기 버튼 한 번의 이동 시간(초) */
+  skipSec: 5,
+  /** 탐색 바의 최소 간격(초) */
+  seekStepSec: 0.1,
 } as const;
 
 export const DEFAULT_ROI: RoiRect = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
@@ -193,42 +238,78 @@ export const STATE_ALERTS: Partial<Record<StateCode, { title: string; detail: st
   },
 };
 
-/** 4개 상태 + 연기 플래그의 기준 문장(설계서 §3.5). 문장만 고쳐 다른 요리로 확장한다. */
+/**
+ * 5개 상태 + 연기 플래그의 기준 문장(설계서 §3.5). 문장만 고쳐 다른 요리로 확장한다.
+ *
+ * `ko`는 화면·로그에 보이는 대표 문장이고, `koVariants`는 의미 임베딩 판정에 쓰는 같은 상태의
+ * 변형 문장들이다. 한 문장만 쓰면 실제 VLM 캡션과 문장 모양(길이·말투)이 어긋나 판정이 흔들려서
+ * (예: "냄비 바닥이 검게 타고 있는 상태입니다."가 S4가 아니라 S1로 판정됨), 상태마다 여러 문장을
+ * 임베딩해 평균(정규화한 센트로이드)을 프로토타입으로 쓴다. 최초 1회만 임베딩한다.
+ * 문장 수는 상태마다 3개로 맞춘다 — 한 상태만 문장이 많으면 그 상태의 일반 단어(냄비·물)가
+ * 평균에 더 실려 다른 상태의 캡션까지 그쪽으로 끌어당기는 것을 실제 샘플 프레임에서 확인했다.
+ */
 export const PROTOTYPES: Array<{
   key: StateCode | "SMOKE";
   labelKo: string;
   en: string;
   ko: string;
+  /** 의미 임베딩용 변형 문장. SMOKE는 임베딩 판정에 쓰지 않으므로 없다. */
+  koVariants?: string[];
 }> = [
   {
     key: "S0",
     labelKo: "안전(잔잔)",
     en: "The water in the pot is still and the surface barely moves. No bubbles and no steam are visible.",
     ko: "물이 잔잔하고 표면이 거의 움직이지 않는다. 기포와 수증기가 보이지 않는다.",
+    koVariants: [
+      "물 표면이 평평하고 고요하다. 기포도 김이도 보이지 않는다.",
+      "냄비 속 물이 움직이지 않고 거품이 전혀 없다.",
+      "액면이 잔잔하고 아무 기포가 올라오지 않는다.",
+    ],
   },
   {
     key: "S1",
     labelKo: "예열(잔기포)",
     en: "Small bubbles rise occasionally from the bottom and edges of the pot, while the water surface stays calm.",
     ko: "냄비 바닥과 가장자리에서 작은 기포가 드문드문 올라오고, 액면은 아직 잔잔하다.",
+    koVariants: [
+      "작은 기포가 냄비 바닥에서 드문드문 올라오기 시작한다.",
+      "표면은 아직 조용하지만 잔기포가 몇 개 보인다.",
+      "물이 데워지며 가는 기포가 가장자리에서 조금씩 생긴다.",
+    ],
   },
   {
     key: "S2",
     labelKo: "팔팔 끓음",
     en: "Large bubbles burst across the whole surface, the water rolls and churns, and a column of steam rises.",
     ko: "표면 전체에서 큰 기포가 활발히 터지고 액면이 요동치며 수증기가 올라온다.",
+    koVariants: [
+      "큰 기포가 표면 전체에서 활발히 터지고 물이 요동친다.",
+      "물이 팔팔 끓어 수증기 기둥이 올라온다.",
+      "끓는 물에서 기포가 계속 솟아올라 액면이 크게 흔들린다.",
+    ],
   },
   {
     key: "S3",
     labelKo: "넘침 위험",
     en: "Foam has climbed close to the rim, the surface is swollen and rising, and liquid wets or spills over the edge.",
     ko: "거품이 테두리까지 차올라 넘칠 듯하고 액면이 부풀어 있다. 테두리에 물기가 번지거나 흘러내린다.",
+    koVariants: [
+      "흰 거품이 냄비 테두리까지 차올라 넘치기 직전이다.",
+      "거품이 가장자리를 넘어 흘러내리고 있다.",
+      "부푼 거품층이 냄비 위쪽까지 올라와 있다.",
+    ],
   },
   {
     key: "S4",
     labelKo: "탄화 위험",
     en: "Little or no water is left, the bottom of the pot is exposed and dark, and gray or black smoke rises from the sticking residue.",
     ko: "물이 거의 남아 있지 않고 냄비 바닥이 드러나 검게 변했으며, 눌어붙은 자리에서 회색·검은 연기가 올라온다.",
+    koVariants: [
+      "냄비 바닥이 새까맣게 탔고 검은 연기가 피어오른다.",
+      "물기가 모두 사라지고 눌어붙은 음식이 탄화되어 연기가 난다.",
+      "바닥이 드러나 시커멓게 눌어붙었고 회색 연기가 올라온다.",
+    ],
   },
   {
     key: "SMOKE",
@@ -451,7 +532,11 @@ export const HELP_TEXT = {
   sampleMissing:
     "샘플 영상 파일이 아직 없습니다. public/samples/ 폴더에 파일명 규칙대로 mp4를 넣으면 재생됩니다.",
   sampleSimulated:
-    "이 클립은 영상만 실제이고, 옆의 캡션·위험도·단계 판정은 3단계 추론 전까지 쓰는 모의 타임라인입니다.",
+    "타임라인 데모에서는 영상만 실제이고 옆의 캡션·위험도·단계 판정은 미리 짜 둔 모의 타임라인입니다. `실시간 VLM 분석`으로 바꾸면 같은 영상을 실제 VLM+임베딩 파이프라인에 태웁니다(키가 없으면 휴리스틱).",
+  sampleLive:
+    "실시간 VLM 분석은 샘플 영상을 재생하면서 실제 VLM+임베딩 파이프라인을 돌립니다. 설정에 VLM 키를 넣어야 하고, 키가 없으면 같은 파이프라인의 오프라인 휴리스틱으로 도는 것을 화면에 그대로 밝힙니다.",
+  seek:
+    "탐색 바로 원하는 지점으로 바로 이동하고, −5초·+5초로 앞뒤를 건너뜁니다(샘플·파일 모드). 샘플의 타임라인 데모는 이동한 지점의 단계로 바로 맞춰지고, 실시간 분석은 이동한 지점부터 새로 분석합니다.",
   mockVideoMissing:
     "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
   mockVideoNote:

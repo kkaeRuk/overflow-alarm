@@ -38,10 +38,14 @@ function resetStore() {
   window.localStorage.clear();
 }
 
-/** 실시간(웹캠·파일) 로그 한 줄을 store에 직접 밀어 넣는다. */
-function pushLiveLog(analyzer: "heuristic" | "vlm") {
+/** 실시간(웹캠·파일·샘플) 로그 한 줄을 store에 직접 밀어 넣는다. */
+function pushLiveLog(analyzer: "heuristic" | "vlm" | "vlm+embedding") {
   const t = 3;
   const probs = { S0: 0.04, S1: 0.14, S2: 0.71, S3: 0.09, S4: 0.02 };
+  const similarities =
+    analyzer === "vlm+embedding"
+      ? { S0: 0.212, S1: 0.318, S2: 0.641, S3: 0.402, S4: 0.155 }
+      : undefined;
   const caption = {
     t,
     stateHint: "S2" as const,
@@ -63,11 +67,12 @@ function pushLiveLog(analyzer: "heuristic" | "vlm") {
       captionEn: caption.captionEn,
       evidence: caption.evidence,
       hold: false,
-      captionLatencyMs: analyzer === "vlm" ? 1250 : null,
+      captionLatencyMs: analyzer === "heuristic" ? null : 1250,
       source: "live",
       analyzer,
+      similarities,
     },
-    { t, state: "S2", risk: 64, probs, hold: false },
+    { t, state: "S2", risk: 64, probs, hold: false, similarities },
     caption,
   );
 }
@@ -268,6 +273,126 @@ describe("실시간 판정 출처 표시", () => {
     runMockTo(5);
     render(<StateBadge />);
     expect(screen.getByText("모의 데이터")).toBeTruthy();
+  });
+});
+
+describe("탐색 바·건너뛰기·배속", () => {
+  it("샘플 모드에 탐색 바, ±5초, 배속 버튼이 함께 있다", () => {
+    useSessionStore.getState().setMode("sample");
+    const { container } = render(<Home />);
+
+    expect(screen.getByRole("slider", { name: "재생 위치" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "5초 뒤로" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "5초 앞으로" })).toBeTruthy();
+    for (const rate of ["1x", "1.5x", "2x"]) {
+      expect(screen.getByRole("button", { name: rate })).toBeTruthy();
+    }
+    expect(container.textContent).toContain("00:00 / 00:00");
+  });
+
+  it("파일 모드에도 탐색 바가 있다", () => {
+    useSessionStore.getState().setMode("file");
+    render(<Home />);
+    expect(screen.getByRole("slider", { name: "재생 위치" })).toBeTruthy();
+  });
+
+  it("모의·웹캠 모드에는 탐색 바를 두지 않는다(시간축이 세션 시계이므로)", () => {
+    const { container: mock } = render(<Home />);
+    expect(mock.querySelector('input[type="range"]')).toBeNull();
+  });
+
+  it("배속 버튼을 누르면 그 배속이 선택된 것으로 표시된다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.setState({ videoReady: true });
+    render(<Home />);
+
+    const twoX = screen.getByRole("button", { name: "2x" });
+    expect(twoX.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(twoX);
+    expect(screen.getByRole("button", { name: "2x" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "1x" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("탐색 바로 옮기면 샘플 판정이 그 지점 단계로 맞춰진다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().setSampleId("04_scorched");
+    const { container } = render(<Home />);
+
+    // jsdom에는 실제 메타데이터가 없어 재생 길이를 직접 알려 준다(실브라우저는 loadedmetadata).
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", { value: 16, configurable: true });
+    fireEvent.loadedMetadata(video);
+    expect(container.textContent).toContain("00:00 / 00:16");
+
+    fireEvent.change(screen.getByRole("slider", { name: "재생 위치" }), {
+      target: { value: "12" },
+    });
+
+    const state = useSessionStore.getState();
+    expect(state.latest?.state).toBe("S4");
+    expect(state.logs.at(-1)?.t).toBe(12);
+    expect(container.textContent).toContain("00:12 / 00:16");
+  });
+});
+
+describe("샘플 실시간 VLM 분석 토글", () => {
+  it("타임라인 데모가 기본이고, 토글을 누르면 실시간 분석으로 바뀐다", () => {
+    useSessionStore.getState().setMode("sample");
+    render(<Home />);
+
+    const timeline = screen.getByRole("button", { name: "타임라인 데모" });
+    const live = screen.getByRole("button", { name: "실시간 VLM 분석" });
+    expect(timeline.getAttribute("aria-pressed")).toBe("true");
+    expect(live.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(live);
+
+    expect(useSessionStore.getState().sampleLive).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "실시간 VLM 분석" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("실시간 분석을 켜면 타임라인 데모 문구 대신 파이프라인 안내를 보여 준다", () => {
+    useSessionStore.getState().setMode("sample");
+    const { container } = render(<Home />);
+    expect(container.textContent).toContain("이 영상을 실제 VLM+임베딩 파이프라인으로 분석합니다");
+
+    fireEvent.click(screen.getByRole("button", { name: "실시간 VLM 분석" }));
+    expect(container.textContent).toContain("실시간 VLM 분석은 샘플 영상을 재생하면서");
+  });
+});
+
+describe("판정 출처와 임베딩 근거", () => {
+  it("VLM+임베딩 판정이면 배지에 그대로 밝히고 5개 상태 확률을 보여 준다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushLiveLog("vlm+embedding");
+    const { container } = render(<StateBadge />);
+
+    expect(screen.getByText("판정 출처 · VLM + 임베딩")).toBeTruthy();
+    expect(container.textContent).toContain("임베딩 유사도");
+    expect(container.textContent).toContain("S2 0.641");
+    expect(container.textContent).toContain("71%");
+  });
+
+  it("키가 없어 휴리스틱으로 도는 것을 '키 미입력 폴백'으로 밝힌다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushLiveLog("heuristic");
+    render(<StateBadge />);
+    expect(screen.getByText("판정 출처 · 휴리스틱(키 미입력 폴백)")).toBeTruthy();
+  });
+
+  it("캡션 로그 근거 펼침에 상태별 유사도·확률이 나온다", () => {
+    useSessionStore.setState({ mode: "webcam" });
+    pushLiveLog("vlm+embedding");
+    const { container } = render(<CaptionLog />);
+
+    const row = container.querySelector("ul li button") as HTMLButtonElement;
+    fireEvent.click(row);
+
+    expect(container.textContent).toContain("상태별 의미 유사도 · 확률");
+    expect(container.textContent).toContain("0.641");
+    expect(container.textContent).toContain("VLM 힌트 S2");
   });
 });
 

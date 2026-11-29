@@ -1,11 +1,44 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { EmbeddingConfig } from "@/lib/embeddingClient";
+import { STATE_ORDER } from "@/lib/config";
 import type { SampledFrame } from "@/lib/frame";
+import { prototypeTextsFor } from "@/lib/embeddingClassifier";
 import { LivePipeline, toLiveLog, type LiveEntry } from "@/lib/livePipeline";
 import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
+import type { StateCode } from "@/lib/types";
 import type { VlmConfig, VlmJudgement } from "@/lib/vlmClient";
 
 const CONFIG: VlmConfig = { provider: "openai", model: "gpt-4o-mini", apiKey: "sk-test" };
+const EMBEDDING_CONFIG: EmbeddingConfig = {
+  provider: "openai",
+  model: "text-embedding-3-small",
+  apiKey: "sk-test",
+};
+
+/** 상태마다 다른 축을 쓰는 단순 임베딩(테스트용). */
+function axisVector(code: StateCode, noise = 0.1): number[] {
+  const vector = new Array(5).fill(noise);
+  vector[STATE_ORDER.indexOf(code)] = 1;
+  return vector;
+}
+
+/** 문장이 어느 상태의 변형 문장인지 찾는다(테스트에서 프로토타입 벡터를 만들기 위해). */
+function stateOfText(text: string): StateCode {
+  for (const code of STATE_ORDER) {
+    if (prototypeTextsFor(code).includes(text)) return code;
+  }
+  throw new Error(`프로토타입 문장이 아닙니다: ${text}`);
+}
+
+/** 프로토타입 문장은 자기 상태 축으로, 캡션은 지정한 상태 축으로 돌려주는 가짜 임베딩 호출자. */
+function fakeEmbedding(captionCode: StateCode = "S3") {
+  return vi.fn(async (_config: EmbeddingConfig, texts: string[]) =>
+    texts.length === 1 && !prototypeTextsFor("S0").includes(texts[0])
+      ? [axisVector(captionCode)]
+      : texts.map((text) => axisVector(stateOfText(text), 0)),
+  );
+}
 
 function makeFrame(value = 120): SampledFrame {
   const width = 8;
@@ -49,29 +82,45 @@ function deferred<T>() {
 function build(options: {
   frames?: SampledFrame[];
   vlm?: VlmConfig | null;
+  embedding?: EmbeddingConfig | null;
   request?: () => Promise<VlmJudgement>;
+  requestEmbedding?: (config: EmbeddingConfig, texts: string[]) => Promise<number[][]>;
   onVlmError?: (message: string | null) => void;
+  onEmbeddingError?: (message: string | null) => void;
+  videoSeconds?: number | null;
 }) {
   const entries: LiveEntry[] = [];
   const errors: Array<string | null> = [];
+  const embeddingErrors: Array<string | null> = [];
   let now = 0;
   const request = vi.fn(options.request ?? (async () => JUDGEMENT));
+  const embedding = fakeEmbedding();
+  const requestEmbedding = vi.fn(options.requestEmbedding ?? embedding);
   const pipeline = new LivePipeline({
     getFrame: () => (options.frames ? options.frames.shift() ?? null : makeFrame()),
     getVlm: () => options.vlm ?? null,
+    getEmbedding: options.embedding === undefined ? undefined : () => options.embedding ?? null,
     onEntry: (entry) => entries.push(entry),
     onVlmError: (message) => {
       errors.push(message);
       options.onVlmError?.(message);
     },
+    onEmbeddingError: (message) => {
+      embeddingErrors.push(message);
+      options.onEmbeddingError?.(message);
+    },
+    getVideoSeconds: options.videoSeconds === undefined ? undefined : () => options.videoSeconds ?? null,
     now: () => now,
     request,
+    requestEmbedding,
   });
   return {
     pipeline,
     entries,
     errors,
+    embeddingErrors,
     request,
+    requestEmbedding,
     advance: (ms: number) => {
       now += ms;
     },
@@ -169,6 +218,135 @@ describe("실시간 분석 파이프라인", () => {
 
     expect(entries).toHaveLength(1);
     expect(entries[0].source).toBe("heuristic");
+  });
+
+  it("임베딩 구성이 없으면 지금까지처럼 VLM 힌트로만 판정한다", async () => {
+    const { pipeline, entries, requestEmbedding } = build({ vlm: CONFIG });
+    await pipeline.tick();
+    await flush();
+
+    expect(requestEmbedding).not.toHaveBeenCalled();
+    expect(entries[1].source).toBe("vlm");
+    expect(entries[1].analysis.similarities).toBeUndefined();
+  });
+
+  it("임베딩 구성이 있으면 캡션을 임베딩해 5개 상태와 비교한다", async () => {
+    const { pipeline, entries, requestEmbedding } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+    });
+    await pipeline.tick();
+    await flush();
+
+    const prototypeTextCount = STATE_ORDER.reduce(
+      (total, code) => total + prototypeTextsFor(code).length,
+      0,
+    );
+    expect(requestEmbedding).toHaveBeenCalledTimes(2);
+    // 프로토타입 변형 문장 전부(1회) + 캡션 1문장
+    expect(requestEmbedding.mock.calls[0][1]).toHaveLength(prototypeTextCount);
+    expect(requestEmbedding.mock.calls[1][1]).toEqual([JUDGEMENT.captionKo]);
+
+    const entry = entries[1];
+    expect(entry.source).toBe("vlm+embedding");
+    expect(entry.analysis.similarities).toBeTruthy();
+    expect(entry.analysis.state).toBe("S3");
+    expect(entry.analysis.hold).toBe(false);
+    expect(entry.analysis.hint).toBe("S3");
+    expect(entry.analysis.basis).toContain("임베딩");
+  });
+
+  it("프로토타입 임베딩은 세션에서 최초 1회만 호출한다", async () => {
+    const { pipeline, advance, requestEmbedding } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    // 1틱: 프로토타입(5) + 캡션(1) = 2회, 2틱: 캡션 1회만
+    expect(requestEmbedding).toHaveBeenCalledTimes(3);
+    expect(requestEmbedding.mock.calls[2][1]).toHaveLength(1);
+  });
+
+  it("VLM 힌트와 임베딩 최상위가 다르면 판정 보류를 남긴다", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      requestEmbedding: async (_config, texts) =>
+        texts.length === 1 && !prototypeTextsFor("S0").includes(texts[0])
+          ? [axisVector("S2")]
+          : texts.map((text) => axisVector(stateOfText(text), 0)),
+    });
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries[1];
+    // 임베딩 최상위는 S2지만, VLM이 S3(위험)라고 했으므로 표시는 위험한 쪽으로 올린다.
+    expect(entry.analysis.embeddingTop).toBe("S2");
+    expect(entry.analysis.state).toBe("S3");
+    expect(entry.analysis.hint).toBe("S3");
+    expect(entry.analysis.hold).toBe(true);
+    expect(entry.analysis.basis).toContain("판정 보류");
+    const log = toLiveLog(entry, "live-2-0");
+    expect(log.hold).toBe(true);
+    expect(log.stateHint).toBe("S3");
+    expect(log.embeddingTop).toBe("S2");
+    expect(log.similarities?.S2).toBeGreaterThan(0.5);
+  });
+
+  it("임베딩이 실패하면 그 응답은 VLM 힌트로 안전 폴백하고 오류를 알린다", async () => {
+    const { pipeline, entries, embeddingErrors } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      requestEmbedding: async () => {
+        throw new Error("임베딩 호출 실패 HTTP 500");
+      },
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries).toHaveLength(2);
+    expect(entries[1].source).toBe("vlm");
+    expect(entries[1].analysis.state).toBe("S3");
+    expect(entries[1].error).toContain("500");
+    expect(embeddingErrors.at(-1)).toContain("500");
+  });
+
+  it("VLM 자체가 실패하면 휴리스틱만 남는다", async () => {
+    const { pipeline, entries, requestEmbedding } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      request: async () => {
+        throw new Error("HTTP 429");
+      },
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0].source).toBe("heuristic");
+    expect(requestEmbedding).not.toHaveBeenCalled();
+  });
+
+  it("영상 재생 위치를 주면 t가 그 위치를 따른다(탐색 바와 같은 축)", async () => {
+    const { pipeline, entries } = build({ vlm: null, videoSeconds: 7.4 });
+    await pipeline.tick();
+    expect(entries[0].t).toBe(7);
+  });
+
+  it("resetAnalyzer 뒤에도 세션 시계는 이어지고 판정은 다시 시작한다", async () => {
+    const { pipeline, entries, advance } = build({ vlm: null });
+    await pipeline.tick();
+    advance(1000);
+    pipeline.resetAnalyzer();
+    advance(1000);
+    await pipeline.tick();
+
+    expect(entries.map((entry) => entry.t)).toEqual([0, 2]);
   });
 
   it("로그 한 줄에는 분석기 출처가 남는다", async () => {

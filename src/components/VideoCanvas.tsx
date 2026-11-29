@@ -7,13 +7,15 @@ import {
   HELP_TEXT,
   MOCK_SESSION,
   MOCK_VIDEO,
+  PLAYBACK,
   SAMPLES,
   WEBCAM_CONSTRAINTS,
   findSample,
   publicAssetPath,
 } from "@/lib/config";
+import { liveSourceLabel } from "@/lib/evidence";
 import { grabFrame, startFrameSampler, type SampledFrame } from "@/lib/frame";
-import { LivePipeline, toLiveLog } from "@/lib/livePipeline";
+import { LivePipeline, toLiveLog, activeEmbedding } from "@/lib/livePipeline";
 import { analysisToFrames } from "@/lib/liveAnalyzer";
 import {
   describeRoi,
@@ -65,6 +67,25 @@ function describeCameraError(error: unknown): string {
   return "카메라를 열지 못했습니다. HTTPS 또는 localhost에서 열었는지 확인하고, 파일 모드를 이용해 주세요.";
 }
 
+/**
+ * play()는 브라우저에 따라 Promise를 돌려주지 않는다(구형 Safari·jsdom). 반환값을 확인해
+ * 실패 콜백을 안전하게 붙인다.
+ */
+function playVideo(video: HTMLVideoElement, onFail?: () => void): Promise<void> | undefined {
+  try {
+    const result = video.play() as Promise<void> | undefined;
+    if (result && typeof result.catch === "function") {
+      return result.catch(() => {
+        onFail?.();
+      });
+    }
+    return undefined;
+  } catch {
+    onFail?.();
+    return undefined;
+  }
+}
+
 export function VideoCanvas() {
   const mode = useSessionStore((s) => s.mode);
   const sampleId = useSessionStore((s) => s.sampleId);
@@ -91,6 +112,10 @@ export function VideoCanvas() {
   const resetView = useSessionStore((s) => s.resetView);
   const liveSource = useSessionStore((s) => s.liveSource);
   const vlmError = useSessionStore((s) => s.vlmError);
+  const embeddingError = useSessionStore((s) => s.embeddingError);
+  const vlm = useSessionStore((s) => s.vlm);
+  const sampleLive = useSessionStore((s) => s.sampleLive);
+  const setSampleLive = useSessionStore((s) => s.setSampleLive);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -99,11 +124,16 @@ export function VideoCanvas() {
   // 프레임 샘플러가 마지막으로 꺼낸 ROI 크롭. 1초 분석 틱이 여기서 최신 장을 집어 간다.
   const latestFrameRef = useRef<SampledFrame | null>(null);
   const liveIdRef = useRef(0);
+  // 탐색 바로 위치를 옮겼을 때 분석기 상태를 되돌리기 위해 파이프라인을 들고 있는다.
+  const pipelineRef = useRef<LivePipeline | null>(null);
 
   const [box, setBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const fileUrlRef = useRef<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<number>(PLAYBACK.speeds[0]);
   const [webcamStatus, setWebcamStatus] = useState<WebcamStatus>("idle");
   const [webcamAttempt, setWebcamAttempt] = useState(0);
   // 휴대폰에서는 후면 카메라를 기본으로 열고, 필요하면 버튼으로 전면과 바꾼다.
@@ -122,13 +152,21 @@ export function VideoCanvas() {
           : null;
   const lastLog = logs.length ? logs[logs.length - 1] : null;
 
-  // 모의 판정이 흐르는 경우: 모의 모드 전체, 그리고 타임라인이 있는 샘플 클립.
-  const sampleSimulated = mode === "sample" && Boolean(sample?.timeline);
+  // 모의 판정이 흐르는 경우: 모의 모드 전체, 그리고 타임라인 데모로 보는 샘플 클립.
+  const sampleSimulated = mode === "sample" && !sampleLive && Boolean(sample?.timeline);
   const simulated = mode === "mock" || sampleSimulated;
   const rotated = viewRotation % 180 !== 0;
-  // 실시간 분석이 돌아야 하는 상태: 웹캠이 열려 있거나, 파일 영상이 재생 중일 때.
+  // 실시간 분석이 돌아야 하는 상태: 웹캠이 열려 있거나, 파일·샘플 실시간 영상이 재생 중일 때.
   const liveRunning =
-    mode === "webcam" ? webcamStatus === "live" : mode === "file" ? isPlaying && videoReady : false;
+    mode === "webcam"
+      ? webcamStatus === "live"
+      : mode === "file"
+        ? isPlaying && videoReady
+        : mode === "sample"
+          ? sampleLive && isPlaying && videoReady
+          : false;
+  const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
+  const sourceText = liveSourceLabel(liveSource, { hasKey, vlmError, embeddingError });
 
   // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
   // 소스가 바뀌면 저절로 사라지므로 초기화용 effect가 필요 없다.
@@ -237,10 +275,26 @@ export function VideoCanvas() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !videoSrc || mode === "mock") return;
-    void video.play().catch(() => {
+    void playVideo(video, () => {
       // 자동 재생이 막히면 사용자가 재생 버튼을 누른다.
     });
   }, [videoSrc, mode]);
+
+  // 재생 속도: 샘플·파일에서만 배속을 쓴다(모의·웹캠은 1x).
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.playbackRate = mode === "sample" || mode === "file" ? playbackRate : 1;
+  }, [playbackRate, mode, videoSrc, videoReady]);
+
+  // 다른 클립이나 파일을 열면 탐색 바의 시간을 처음으로 돌린다.
+  // (렌더 중 조정 패턴: effect 안에서 setState하지 않고 소스가 바뀐 순간 한 번만 맞춘다)
+  const [timelineSrc, setTimelineSrc] = useState<string | null>(videoSrc ?? null);
+  if (timelineSrc !== (videoSrc ?? null)) {
+    setTimelineSrc(videoSrc ?? null);
+    setCurrentTime(0);
+    setDuration(0);
+  }
 
   // 모의 세션: 재생/일시정지 버튼에 맞춰 실제 끓는 물 영상을 함께 움직인다.
   useEffect(() => {
@@ -248,9 +302,7 @@ export function VideoCanvas() {
     const video = videoRef.current;
     if (!video) return;
     if (mockPlaying) {
-      void video.play().catch(() => {
-        // 자동 재생이 막히면 아래 리셋/재생 버튼을 다시 누른다.
-      });
+      void playVideo(video);
     } else {
       video.pause();
     }
@@ -357,8 +409,9 @@ export function VideoCanvas() {
     return () => sampler.stop();
   }, [mode, videoReady, settings.analysisFps]);
 
-  // 실시간 분석: 웹캠이 열려 있거나 파일 영상이 재생 중이면 1초마다 ROI를 분석해
+  // 실시간 분석: 웹캠이 열려 있거나 파일·샘플 영상이 재생 중이면 1초마다 ROI를 분석해
   // 상태 배지·위험도 차트·캡션 로그·경고 띠를 함께 갱신한다.
+  // VLM 키가 있으면 캡션을 받고, 그 캡션을 의미 임베딩으로 5개 상태 프로토타입과 비교한다.
   useEffect(() => {
     if (!liveRunning) return;
     liveIdRef.current = 0;
@@ -374,6 +427,13 @@ export function VideoCanvas() {
               apiKey: store.vlm.apiKey,
             };
       },
+      getEmbedding: () => activeEmbedding(useSessionStore.getState().vlm),
+      // 파일·샘플 실시간 분석은 영상 재생 위치를 로그·차트의 시간축으로 쓴다(탐색 바와 같은 축).
+      getVideoSeconds: () => {
+        const video = videoRef.current;
+        if (!video || mode === "webcam") return null;
+        return Number.isFinite(video.currentTime) ? video.currentTime : null;
+      },
       onEntry: (entry) => {
         const store = useSessionStore.getState();
         liveIdRef.current += 1;
@@ -382,22 +442,28 @@ export function VideoCanvas() {
         store.pushLiveLog(log, judgement, caption);
       },
       onVlmError: (message) => useSessionStore.getState().setVlmError(message),
+      onEmbeddingError: (message) => useSessionStore.getState().setEmbeddingError(message),
     });
+    pipelineRef.current = pipeline;
     pipeline.start();
-    return () => pipeline.stop();
+    return () => {
+      pipeline.stop();
+      if (pipelineRef.current === pipeline) pipelineRef.current = null;
+    };
   }, [liveRunning, mode]);
 
-  // 샘플 모드: 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
+  // 샘플 모드(타임라인 데모): 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
   // 타임라인이 있는 클립(04_scorched)에서만 값이 생기고, 나머지는 재생만 한다.
+  // '실시간 VLM 분석'을 켰을 때는 위 파이프라인이 대신하므로 여기서는 쌓지 않는다.
   useEffect(() => {
-    if (mode !== "sample" || !videoReady) return;
+    if (mode !== "sample" || !videoReady || sampleLive) return;
     const timer = window.setInterval(() => {
       const video = videoRef.current;
       if (!video || video.paused) return;
       useSessionStore.getState().recordSampleTick(video.currentTime);
     }, 500);
     return () => window.clearInterval(timer);
-  }, [mode, videoReady]);
+  }, [mode, videoReady, sampleLive]);
 
   // ROI를 옮기거나 크기를 바꾸면 멈춘 화면에서도 크롭이 바로 따라오게 한다.
   useEffect(() => {
@@ -509,21 +575,68 @@ export function VideoCanvas() {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      void video.play().catch(() => showNotice("재생이 차단되었습니다. 재생 버튼을 다시 눌러 주세요."));
+      void playVideo(video, () => showNotice("재생이 차단되었습니다. 재생 버튼을 다시 눌러 주세요."));
     } else {
       video.pause();
     }
   };
 
+  /**
+   * 탐색·건너뛰기 뒤 후속 처리.
+   * - 샘플 타임라인 데모: 이동한 지점의 단계로 화면을 바로 맞춘다(뒤로 가면 미래 로그를 지운다).
+   * - 실시간 분석(샘플·파일): 위치를 건너뛰어 생기는 큰 프레임 차이를 분석기가 오탐하지 않도록
+   *   분석기 상태(직전 프레임·히스테리시스 래치)와 마지막 프레임을 비우고, 그 지점 이후 로그를 정리한다.
+   */
+  const afterSeek = useCallback((seconds: number) => {
+    const store = useSessionStore.getState();
+    if (store.mode === "sample" && !store.sampleLive) {
+      store.syncSamplePosition(seconds);
+    } else if (store.mode === "sample" || store.mode === "file") {
+      store.pruneLiveAfter(seconds);
+    }
+    pipelineRef.current?.resetAnalyzer();
+    latestFrameRef.current = null;
+  }, []);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const known =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+      const max = known > 0.2 ? known - 0.05 : Math.max(0, seconds);
+      const next = clamp(seconds, 0, max);
+      video.currentTime = next;
+      setCurrentTime(next);
+      afterSeek(next);
+    },
+    [afterSeek, duration],
+  );
+
+  const skip = (delta: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const base = Number.isFinite(video.currentTime) ? video.currentTime : currentTime;
+    seekTo(base + delta);
+  };
+
+  const changeRate = (rate: number) => {
+    setPlaybackRate(rate);
+    const video = videoRef.current;
+    if (video) video.playbackRate = rate;
+  };
+
   const restartVideo = () => {
     const video = videoRef.current;
     if (!video) return;
-    // 샘플을 처음부터 다시 보면 모의 판정도 0초부터 다시 쌓는다.
+    // 샘플을 처음부터 다시 보면 판정도 0초부터 다시 쌓는다.
     if (mode === "sample") useSessionStore.getState().resetSample();
+    if (mode === "file") useSessionStore.getState().resetLive();
     video.currentTime = 0;
-    void video.play().catch(() => {
-      // 무시: 자동 재생 차단 시 사용자가 다시 누른다
-    });
+    setCurrentTime(0);
+    pipelineRef.current?.resetAnalyzer();
+    latestFrameRef.current = null;
+    void playVideo(video);
   };
 
   const modeLabel =
@@ -599,7 +712,16 @@ export function VideoCanvas() {
             onLoadedMetadata={() => {
               measure();
               setVideoReady(true);
+              const video = videoRef.current;
+              if (video && Number.isFinite(video.duration)) setDuration(video.duration);
+              if (video) video.playbackRate = mode === "sample" || mode === "file" ? playbackRate : 1;
             }}
+            onDurationChange={(event) => {
+              const value = event.currentTarget.duration;
+              if (Number.isFinite(value) && value > 0) setDuration(value);
+            }}
+            onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+            onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onEnded={(event) => {
@@ -750,6 +872,28 @@ export function VideoCanvas() {
             <button type="button" className="btn" onClick={restartVideo} disabled={!videoReady}>
               처음으로
             </button>
+            <div
+              role="group"
+              aria-label="샘플 판정 방식"
+              className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5"
+            >
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={!sampleLive}
+                onClick={() => setSampleLive(false)}
+              >
+                타임라인 데모
+              </button>
+              <button
+                type="button"
+                className={`btn ${sampleLive ? "btn-primary" : ""}`}
+                aria-pressed={sampleLive}
+                onClick={() => setSampleLive(true)}
+              >
+                실시간 VLM 분석
+              </button>
+            </div>
           </>
         ) : null}
 
@@ -816,6 +960,65 @@ export function VideoCanvas() {
         ) : null}
       </div>
 
+      {/* 재생 위치·배속: 샘플·파일 영상을 앞뒤로 빨리 감아 원하는 구간을 바로 본다 */}
+      {mode === "sample" || mode === "file" ? (
+        <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => skip(-PLAYBACK.skipSec)}
+              disabled={!videoReady}
+              aria-label={`${PLAYBACK.skipSec}초 뒤로`}
+            >
+              <span aria-hidden>⏪</span> −{PLAYBACK.skipSec}초
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => skip(PLAYBACK.skipSec)}
+              disabled={!videoReady}
+              aria-label={`${PLAYBACK.skipSec}초 앞으로`}
+            >
+              +{PLAYBACK.skipSec}초 <span aria-hidden>⏩</span>
+            </button>
+            <input
+              type="range"
+              className="min-w-[8rem] flex-1 accent-slate-700"
+              min={0}
+              max={duration > 0 ? duration : 1}
+              step={PLAYBACK.seekStepSec}
+              value={Math.min(currentTime, duration > 0 ? duration : 1)}
+              onChange={(event) => seekTo(Number(event.target.value))}
+              aria-label="재생 위치"
+              aria-valuetext={`${formatClock(currentTime)} / ${formatClock(duration)}`}
+              disabled={!videoReady}
+            />
+            <span className="font-mono text-[11px] font-semibold text-slate-600">
+              {formatClock(currentTime)} / {formatClock(duration)}
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-600">배속</span>
+            <div role="group" aria-label="재생 배속" className="flex gap-1">
+              {PLAYBACK.speeds.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  className={`btn ${playbackRate === rate ? "btn-primary" : ""}`}
+                  aria-pressed={playbackRate === rate}
+                  onClick={() => changeRate(rate)}
+                  disabled={!videoReady}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] leading-snug text-slate-400">{HELP_TEXT.seek}</span>
+          </div>
+        </div>
+      ) : null}
+
       {/* 보기: 폰을 돌리지 않고 영상만 90°씩 돌린다 */}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button
@@ -850,19 +1053,23 @@ export function VideoCanvas() {
           ) : liveSource ? (
             <span
               className={`rounded px-1 text-[10px] font-semibold ${
-                liveSource === "vlm"
+                liveSource === "vlm+embedding"
                   ? "bg-indigo-100 text-indigo-900"
-                  : "bg-slate-200 text-slate-700"
+                  : liveSource === "vlm"
+                    ? "bg-violet-100 text-violet-900"
+                    : "bg-slate-200 text-slate-700"
               }`}
             >
-              {liveSource === "vlm" ? "VLM" : "휴리스틱"}
+              {sourceText}
             </span>
           ) : (
             <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">
-              {mode === "webcam" || mode === "file" ? "대기" : "실시간 아님"}
+              {mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive)
+                ? "대기"
+                : "실시간 아님"}
             </span>
           )}
-          {mode === "webcam" || mode === "file" ? (
+          {mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive) ? (
             <span className="ml-auto font-mono text-[10px] text-slate-500">
               {liveRunning ? "1초마다 분석" : liveSource ? "마지막 판정" : ""}
             </span>
@@ -877,18 +1084,24 @@ export function VideoCanvas() {
                 ? "첫 ROI 프레임을 기다리는 중입니다…"
                 : mode === "webcam"
                   ? "카메라를 열면 1초마다 냄비를 분석합니다."
-                  : "영상을 재생하면 1초마다 냄비를 분석합니다."}
+                  : mode === "sample"
+                    ? "이 영상을 실제 VLM+임베딩 파이프라인으로 분석합니다. 재생하면 1초마다 판정합니다."
+                    : "영상을 재생하면 1초마다 냄비를 분석합니다."}
         </p>
         {!simulated && liveSource && latestCaption ? (
           <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-            판정 출처 {liveSource === "vlm" ? "VLM" : "휴리스틱(오프라인 규칙)"} · 신뢰도{" "}
-            {latestCaption.confidence.toFixed(2)} · 지연{" "}
+            판정 출처 {sourceText} · 신뢰도 {latestCaption.confidence.toFixed(2)} · 지연{" "}
             {lastLog ? formatLatency(lastLog.captionLatencyMs) : "—"}
           </p>
         ) : null}
         {!simulated && vlmError ? (
           <p className="mt-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] leading-snug text-amber-900">
             VLM 호출이 실패해 휴리스틱으로 판정 중입니다. {vlmError}
+          </p>
+        ) : null}
+        {!simulated && embeddingError ? (
+          <p className="mt-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] leading-snug text-amber-900">
+            임베딩 호출이 실패해 VLM 힌트로 판정하고 있습니다. {embeddingError}
           </p>
         ) : null}
       </div>
@@ -899,7 +1112,7 @@ export function VideoCanvas() {
       ) : null}
       {mode === "sample" ? (
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
-          {sampleSimulated ? `${HELP_TEXT.sampleSimulated} ` : ""}
+          {sampleLive ? `${HELP_TEXT.sampleLive} ` : `${HELP_TEXT.sampleSimulated} `}
           지금 들어 있는 02·03·04 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
           {sample?.credit ? (
             <>

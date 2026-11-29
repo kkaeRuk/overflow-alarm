@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_ROI, DEFAULT_SETTINGS, DEFAULT_SAMPLE_ID, MOCK_SESSION } from "@/lib/config";
+import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
 import { useSessionStore } from "@/store/session";
 
 function resetStore() {
@@ -22,6 +23,41 @@ function resetStore() {
     mockPlaying: false,
     sampleElapsed: 0,
   });
+}
+
+/** 실시간 분석 로그 한 줄을 store에 직접 밀어 넣는다. */
+function pushLive(t: number, state: "S0" | "S1" | "S2" | "S3" | "S4") {
+  const probs = { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0, [state]: 1 } as Record<
+    "S0" | "S1" | "S2" | "S3" | "S4",
+    number
+  >;
+  useSessionStore.getState().pushLiveLog(
+    {
+      id: `live-${t}`,
+      t,
+      state,
+      stateHint: state,
+      risk: 10 * (Number(state[1]) + 1),
+      probs,
+      confidence: 0.7,
+      captionKo: `${state} 캡션`,
+      captionEn: `${state} caption`,
+      evidence: EVIDENCE_BY_STATE[state],
+      hold: false,
+      captionLatencyMs: null,
+      source: "live",
+      analyzer: "heuristic",
+    },
+    { t, state, risk: 10 * (Number(state[1]) + 1), probs, hold: false },
+    {
+      t,
+      stateHint: state,
+      evidence: EVIDENCE_BY_STATE[state],
+      captionKo: `${state} 캡션`,
+      captionEn: `${state} caption`,
+      confidence: 0.7,
+    },
+  );
 }
 
 beforeEach(resetStore);
@@ -174,6 +210,107 @@ describe("샘플 모드의 모의 판정(04_scorched)", () => {
     useSessionStore.getState().recordSampleTick(2);
 
     expect(useSessionStore.getState().logs).toHaveLength(0);
+  });
+});
+
+describe("탐색 바로 위치를 옮겼을 때", () => {
+  function selectScorched() {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().setSampleId("04_scorched");
+  }
+
+  it("샘플 타임라인은 이동한 지점의 단계로 바로 맞춰진다", () => {
+    selectScorched();
+    useSessionStore.getState().syncSamplePosition(10.6);
+
+    const state = useSessionStore.getState();
+    expect(state.latest?.state).toBe("S4");
+    expect(state.latest?.risk).toBeGreaterThanOrEqual(85);
+    expect(state.sampleElapsed).toBe(11);
+    expect(state.logs).toHaveLength(1);
+    expect(state.logs[0].t).toBe(10);
+  });
+
+  it("뒤로 감으면 그 뒤(미래)의 로그·차트를 지운다", () => {
+    selectScorched();
+    for (const t of [1, 2, 3, 12, 14]) useSessionStore.getState().recordSampleTick(t);
+    expect(useSessionStore.getState().logs).toHaveLength(5);
+
+    useSessionStore.getState().syncSamplePosition(2);
+
+    const state = useSessionStore.getState();
+    expect(state.logs.map((log) => log.t)).toEqual([1, 2]);
+    expect(state.riskSeries.map((point) => point.t)).toEqual([1, 2]);
+    expect(state.latest?.state).toBe("S2");
+    expect(state.sampleElapsed).toBe(3);
+  });
+
+  it("끝을 넘는 위치는 마지막 초로 잘린다", () => {
+    selectScorched();
+    useSessionStore.getState().syncSamplePosition(999);
+    expect(useSessionStore.getState().latest?.state).toBe("S4");
+    expect(useSessionStore.getState().logs[0].t).toBe(15);
+  });
+
+  it("타임라인이 없는 클립에서는 아무 일도 하지 않는다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().setSampleId("03_overflow");
+    useSessionStore.getState().syncSamplePosition(3);
+    expect(useSessionStore.getState().logs).toHaveLength(0);
+    expect(useSessionStore.getState().latest).toBeNull();
+  });
+});
+
+describe("샘플 실시간 분석 전환", () => {
+  it("실시간 분석을 켜면 이전 모의 타임라인 로그를 비운다", () => {
+    useSessionStore.getState().setMode("sample");
+    useSessionStore.getState().setSampleId("04_scorched");
+    useSessionStore.getState().recordSampleTick(14);
+    expect(useSessionStore.getState().logs).toHaveLength(1);
+
+    useSessionStore.getState().setSampleLive(true);
+
+    const state = useSessionStore.getState();
+    expect(state.sampleLive).toBe(true);
+    expect(state.logs).toHaveLength(0);
+    expect(state.latest).toBeNull();
+    expect(state.liveSource).toBeNull();
+  });
+
+  it("실시간 분석 로그는 위치를 뒤로 감으면 그 이후가 지워진다", () => {
+    useSessionStore.getState().setMode("file");
+    pushLive(0, "S0");
+    pushLive(1, "S1");
+    pushLive(2, "S2");
+    pushLive(3, "S3");
+
+    useSessionStore.getState().pruneLiveAfter(1.4);
+
+    const state = useSessionStore.getState();
+    expect(state.logs.map((log) => log.t)).toEqual([0, 1]);
+    expect(state.riskSeries.map((point) => point.t)).toEqual([0, 1]);
+    // 마지막 남은 로그로 판정도 되돌린다.
+    expect(state.latest?.state).toBe("S1");
+    expect(state.latestCaption?.captionKo).toBe("S1 캡션");
+  });
+
+  it("앞으로 갈 때는 기존 로그를 지우지 않는다", () => {
+    useSessionStore.getState().setMode("file");
+    pushLive(0, "S0");
+    pushLive(1, "S1");
+    useSessionStore.getState().pruneLiveAfter(30);
+    expect(useSessionStore.getState().logs).toHaveLength(2);
+  });
+
+  it("같은 영상을 처음부터 다시 볼 때 실시간 로그를 비운다", () => {
+    useSessionStore.getState().setMode("file");
+    pushLive(0, "S0");
+    useSessionStore.getState().resetLive();
+
+    const state = useSessionStore.getState();
+    expect(state.logs).toHaveLength(0);
+    expect(state.latest).toBeNull();
+    expect(state.liveSource).toBeNull();
   });
 });
 

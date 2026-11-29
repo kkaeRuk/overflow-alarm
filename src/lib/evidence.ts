@@ -1,4 +1,4 @@
-import type { Evidence } from "./types";
+import type { Evidence, LiveSource } from "./types";
 
 const BUBBLE_SIZE = { none: "없음", small: "작음", large: "큼" } as const;
 const BUBBLE_DENSITY = { none: "없음", sparse: "드문드문", dense: "촘촘" } as const;
@@ -29,4 +29,22 @@ export function describeEvidence(evidence: Evidence): Array<{ label: string; val
       value: evidence.spill.present ? `있음 · ${SPILL[evidence.spill.location]}` : "없음",
     },
   ];
+}
+
+/**
+ * 판정 출처 표기. 화면 어디서든 같은 문구를 쓰도록 한 곳에서 만든다.
+ * 키가 없을 때만 "키 미입력 폴백"이고, 키가 있는데 VLM·임베딩이 실패한 경우는 그 사실을 따로 적는다.
+ */
+export function liveSourceLabel(
+  source: LiveSource | null,
+  options: { hasKey: boolean; vlmError?: string | null; embeddingError?: string | null },
+): string {
+  if (source === "vlm+embedding") return "VLM + 임베딩";
+  if (source === "vlm") return "VLM";
+  if (source === "heuristic") {
+    if (!options.hasKey) return "휴리스틱(키 미입력 폴백)";
+    if (options.embeddingError) return "휴리스틱(임베딩 실패 폴백)";
+    return "휴리스틱(VLM 실패 폴백)";
+  }
+  return "대기";
 }

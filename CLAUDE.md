@@ -37,9 +37,10 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 ## 이 저장소의 현재 상태
 
 - 완료: 1~2단계(화면 골격, 모의 세션, 샘플·파일·웹캠 입력, ROI, 5fps 프레임 샘플링,
-  ROI 크롭 미리보기) + 3단계 실시간 분석(휴리스틱 `liveAnalyzer.ts`, 선택 VLM `vlmClient.ts`,
-  `livePipeline.ts`, 화면 회전 버튼)
-- 다음: 임베딩 판정(`risk.ts`), 4단계 위험 알림 오버레이, 5단계 내보내기
+  ROI 크롭 미리보기) + 3단계 실시간 분석(휴리스틱 `liveAnalyzer.ts`, VLM `vlmClient.ts`,
+  의미 임베딩 판정 `embeddingClient.ts`·`embeddingClassifier.ts`, `livePipeline.ts`,
+  탐색 바·±5초·배속, 샘플 실시간 분석 토글, 화면 회전 버튼)
+- 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도
 
@@ -53,8 +54,10 @@ src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, R
 src/lib/mockSession.ts    110초 모의 세션 데이터 생성기(실제 추론 아님)
 src/lib/frame.ts          grabFrame(video, roi) + 5fps 샘플러
 src/lib/liveAnalyzer.ts   오프라인 휴리스틱(프레임 차분·밝기·어두운 비율 → S0~S4 + 캡션)
-src/lib/livePipeline.ts   1초 분석 틱, VLM 2.5초 호출·락·폴백, 로그 변환
+src/lib/livePipeline.ts   1초 분석 틱, VLM 2.5초 호출·락·폴백, 임베딩 판정 결합, 로그 변환
 src/lib/vlmClient.ts      OpenAI/Gemini 직접 호출, 응답 JSON 파싱, localStorage 설정
+src/lib/embeddingClient.ts      임베딩 API 호출(text-embedding-3-small / text-embedding-004)
+src/lib/embeddingClassifier.ts  코사인·softmax·판정 보류·프로토타입 임베딩 캐시
 src/lib/roi.ts            정규화 ROI 이동·크기 조절·정규화
 src/lib/evidence.ts       evidence 필드의 한국어 라벨
 src/store/session.ts      zustand: 모드·ROI·로그·차트·설정

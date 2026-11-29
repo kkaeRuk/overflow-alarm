@@ -52,6 +52,14 @@ export interface LiveAnalysis {
   metrics: LiveMetrics;
   /** 판정을 이끈 한 줄 근거(로그 펼침에 그대로 보여 준다) */
   basis: string;
+  /** VLM 힌트와 임베딩 판정이 달라 '판정 보류'인 순간(휴리스틱은 항상 false) */
+  hold: boolean;
+  /** 임베딩 판정일 때: VLM이 말한 상태 힌트 */
+  hint?: StateCode;
+  /** 임베딩 판정일 때: 확률 최상위 상태(판정 보류면 state와 다를 수 있다) */
+  embeddingTop?: StateCode;
+  /** 임베딩 판정일 때: 5개 상태별 코사인 유사도 */
+  similarities?: Record<StateCode, number>;
 }
 
 function emptyProbs(): Record<StateCode, number> {
@@ -288,6 +296,7 @@ export class HeuristicAnalyzer {
       evidence: evidenceFromMetrics(metricsOut, state),
       captionKo: caption.ko,
       captionEn: caption.en,
+      hold: false,
       metrics: {
         meanLum: Number(metricsOut.meanLum.toFixed(1)),
         bright: Number(metricsOut.bright.toFixed(3)),
@@ -414,11 +423,13 @@ export function analysisToFrames(analysis: LiveAnalysis, t: number) {
       state: analysis.state,
       risk: analysis.risk,
       probs: analysis.probs,
-      hold: false,
+      hold: analysis.hold,
+      similarities: analysis.similarities,
+      hint: analysis.hint,
     },
     caption: {
       t,
-      stateHint: analysis.state,
+      stateHint: analysis.hint ?? analysis.state,
       evidence: analysis.evidence,
       captionKo: analysis.captionKo,
       captionEn: analysis.captionEn,

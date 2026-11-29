@@ -50,6 +50,12 @@ export const VLM_PROMPT = [
   '{"state":"S0~S4","risk":0~100,"confidence":0~1,"caption_ko":"한국어 한 문장","caption_en":"English one sentence","evidence":{"bubbles":{"size":"none|small|large","density":"none|sparse|dense"},"surface":"still|gentle|rolling|rising","foamHeight":"none|low|mid|near_rim","steam":"none|thin|plume","smoke":{"present":true|false,"color":"none|white|gray|blue_gray"},"potBottom":"normal|darkening|blackened","spill":{"present":true|false,"location":"none|rim|outside"}}}',
   "risk는 상태에 맞게 매긴다(S0 0~20, S1 20~45, S2 45~70, S3 85~100, S4 95~100).",
   "캡션은 화면에 보이는 것만 근거로 쓴다. 보이지 않는 것은 추측하지 않는다.",
+  // 캡션이 곧 임베딩 판정의 입력이므로, 상태를 가르는 단서를 문장에 반드시 담게 한다.
+  // (문장에서 '안전하다/위험하다' 같은 판단을 빼야 임베딩이 보이는 것만으로 판정한다.)
+  "caption_ko에는 화면에서 확인한 단서를 그대로 적는다: 기포의 크기와 양, 거품 높이, 수증기, 연기 유무와 색, 냄비 바닥 상태(정상/물이 졸아 드러남/검게 탄화), 액면 높이, 테두리로 흘러내림.",
+  "caption_ko에 '안전하다', '위험하다' 같은 판단이나 상태 이름(S0~S4)을 쓰지 않는다. 보이는 것만 1~2문장으로 쓴다.",
+  "흰 수증기와 회색·검은 연기를 구분해 적는다. 연기로 보이면 smoke.present를 true로 둔다.",
+  "물이 졸아 냄비 바닥이 드러났는지 또는 바닥이 검게 변했는지 반드시 확인해 적는다.",
 ].join("\n");
 
 export function buildOpenAiRequest(config: VlmConfig, dataUrl: string) {

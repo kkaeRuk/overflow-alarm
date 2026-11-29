@@ -19,6 +19,7 @@ import { buildSampleFrame, sampleDuration } from "@/lib/sampleSession";
 import type {
   Caption,
   Judgement,
+  LiveSource,
   Mode,
   RiskPoint,
   RoiRect,
@@ -61,12 +62,19 @@ interface SessionState {
   /** 실시간 분석(VLM) 설정. API 키는 localStorage에만 저장한다. */
   vlm: VlmConfig;
   /** 마지막 실시간 로그를 만든 분석기. 화면에 출처를 밝힌다. */
-  liveSource: "heuristic" | "vlm" | null;
+  liveSource: LiveSource | null;
   /** 마지막 VLM 호출 오류(휴리스틱 폴백 중). 성공하면 null. */
   vlmError: string | null;
+  /** 마지막 임베딩 호출 오류(VLM 힌트로 폴백 중). 성공하면 null. */
+  embeddingError: string | null;
 
   /** 샘플 재생 위치(초). 샘플 모드의 모의 판정을 1초 간격으로 밀어 넣는 데 쓴다. */
   sampleElapsed: number;
+  /**
+   * 샘플 모드에서 미리 짜 둔 모의 타임라인을 쓸지(false), 같은 영상을 실제
+   * VLM+임베딩 파이프라인에 태울지(true).
+   */
+  sampleLive: boolean;
 
   setMode: (mode: Mode) => void;
   setSampleId: (id: string) => void;
@@ -90,6 +98,17 @@ interface SessionState {
   /** 영상의 현재 재생 위치(초)로 샘플 모의 판정을 한 줄 쌓는다. 같은 초는 한 번만. */
   recordSampleTick: (videoSeconds: number) => void;
   resetSample: () => void;
+  /**
+   * 탐색 바로 재생 위치를 옮겼을 때: 그 지점의 단계로 화면을 바로 맞추고,
+   * 뒤로 감았으면 그 뒤(미래)의 로그·차트는 지운다(아직 오지 않은 단계가 남지 않게).
+   */
+  syncSamplePosition: (videoSeconds: number) => void;
+  /** 샘플 실시간 분석/타임라인 데모를 바꾼다(이전 소스의 로그는 섞지 않는다). */
+  setSampleLive: (on: boolean) => void;
+  /** 실시간 분석 중 위치를 옮기면 그 이후(seconds 초과)의 로그·차트를 지운다. */
+  pruneLiveAfter: (seconds: number) => void;
+  /** 실시간 분석 로그를 모두 비운다(같은 영상을 처음부터 다시 볼 때). */
+  resetLive: () => void;
 
   pushLiveLog: (log: SessionLog, judgement: Judgement, caption: Caption) => void;
 
@@ -103,6 +122,7 @@ interface SessionState {
   updateVlm: (patch: Partial<VlmConfig>) => void;
   clearVlmKey: () => void;
   setVlmError: (message: string | null) => void;
+  setEmbeddingError: (message: string | null) => void;
 }
 
 function appendLog(state: SessionState, log: SessionLog) {
@@ -140,8 +160,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   vlm: EMPTY_VLM,
   liveSource: null,
   vlmError: null,
+  embeddingError: null,
 
   sampleElapsed: 0,
+  sampleLive: false,
 
   viewRotation: 0,
 
@@ -162,6 +184,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         sampleElapsed: 0,
         liveSource: null,
         vlmError: null,
+        embeddingError: null,
       };
     }),
 
@@ -175,6 +198,9 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       riskSeries: [],
       latest: null,
       latestCaption: null,
+      liveSource: null,
+      vlmError: null,
+      embeddingError: null,
     }),
 
   setFile: (file) => set({ file, videoReady: false, roiPreview: null }),
@@ -313,6 +339,80 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       latest: null,
       latestCaption: null,
       roiPreview: null,
+      liveSource: null,
+      vlmError: null,
+      embeddingError: null,
+    }),
+
+  syncSamplePosition: (videoSeconds) =>
+    set((state) => {
+      if (state.mode !== "sample") return state;
+      const clip = findSample(state.sampleId);
+      if (!clip?.timeline) return state;
+      const lastSec = Math.max(0, sampleDuration(clip) - 1);
+      const t = Math.min(Math.max(0, Math.floor(videoSeconds)), lastSec);
+      const frame = buildSampleFrame(clip, t);
+      if (!frame) return state;
+
+      // 뒤로 감았으면 그 뒤(미래)의 로그·차트는 지운다. 화면에 아직 오지 않은 단계가
+      // 남아 있으면 재생 위치와 판정이 어긋나 보이기 때문이다.
+      const logs = state.logs.filter((log) => log.t < t);
+      const riskSeries = state.riskSeries.filter((point) => point.t < t);
+
+      return {
+        sampleElapsed: t + 1,
+        logs: [...logs, frame.log].slice(-MAX_STORED_LOGS),
+        riskSeries: appendRiskPoint({ ...state, riskSeries }, frame.point),
+        latest: frame.judgement,
+        latestCaption: frame.caption,
+      };
+    }),
+
+  setSampleLive: (on) =>
+    set({
+      sampleLive: on,
+      // 판정 경로가 바뀌면 이전 경로의 로그·차트는 섞이지 않도록 비운다.
+      logs: [],
+      riskSeries: [],
+      latest: null,
+      latestCaption: null,
+      liveSource: null,
+      vlmError: null,
+      embeddingError: null,
+    }),
+
+  pruneLiveAfter: (seconds) =>
+    set((state) => {
+      const floor = Math.floor(seconds);
+      const logs = state.logs.filter((log) => log.t <= floor);
+      if (logs.length === state.logs.length) return state;
+      const riskSeries = state.riskSeries.filter((point) => point.t <= floor);
+      const lastLog = logs.length ? logs[logs.length - 1] : null;
+      return {
+        logs,
+        riskSeries,
+        latest: lastLog
+          ? {
+              t: lastLog.t,
+              state: lastLog.state,
+              risk: lastLog.risk,
+              probs: lastLog.probs,
+              hold: lastLog.hold,
+              similarities: lastLog.similarities,
+              hint: lastLog.stateHint === "UNKNOWN" ? undefined : lastLog.stateHint,
+            }
+          : null,
+        latestCaption: lastLog
+          ? {
+              t: lastLog.t,
+              stateHint: lastLog.stateHint,
+              evidence: lastLog.evidence,
+              captionKo: lastLog.captionKo,
+              captionEn: lastLog.captionEn,
+              confidence: lastLog.confidence,
+            }
+          : null,
+      };
     }),
 
   pushLiveLog: (log, judgement, caption) =>
@@ -323,6 +423,17 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       latestCaption: caption,
       liveSource: log.analyzer ?? state.liveSource,
     })),
+
+  resetLive: () =>
+    set({
+      logs: [],
+      riskSeries: [],
+      latest: null,
+      latestCaption: null,
+      liveSource: null,
+      vlmError: null,
+      embeddingError: null,
+    }),
 
   rotateView: () =>
     set((state) => ({
@@ -337,14 +448,16 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   updateVlm: (patch) => {
     const next: VlmConfig = { ...get().vlm, ...patch };
     saveVlmConfig(next);
-    set({ vlm: next, vlmError: null });
+    set({ vlm: next, vlmError: null, embeddingError: null });
   },
 
   clearVlmKey: () => {
     const next: VlmConfig = { ...get().vlm, apiKey: "" };
     saveVlmConfig(next);
-    set({ vlm: next, vlmError: null, liveSource: null });
+    set({ vlm: next, vlmError: null, embeddingError: null, liveSource: null });
   },
 
   setVlmError: (message) => set({ vlmError: message }),
+
+  setEmbeddingError: (message) => set({ embeddingError: message }),
 }));

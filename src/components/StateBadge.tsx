@@ -1,6 +1,7 @@
 "use client";
 
 import { APP, STATES, STATE_ORDER } from "@/lib/config";
+import { liveSourceLabel } from "@/lib/evidence";
 import { formatPercent } from "@/lib/util";
 import { useSessionStore } from "@/store/session";
 
@@ -15,6 +16,13 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
   const caption = useSessionStore((s) => s.latestCaption);
   const mode = useSessionStore((s) => s.mode);
   const liveSource = useSessionStore((s) => s.liveSource);
+  const vlm = useSessionStore((s) => s.vlm);
+  const vlmError = useSessionStore((s) => s.vlmError);
+  const embeddingError = useSessionStore((s) => s.embeddingError);
+  const sampleLive = useSessionStore((s) => s.sampleLive);
+  const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
+  const sourceText = liveSourceLabel(liveSource, { hasKey, vlmError, embeddingError });
+  const liveMode = mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive);
 
   if (!latest) {
     if (compact) {
@@ -86,7 +94,11 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             <div>
               {latest.hold ? (
                 <span className="rounded border border-dashed border-amber-500 bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">
-                  판정 보류 (캡션·임베딩 불일치)
+                  판정 보류 (캡션·임베딩 불일치
+                  {latest.hint
+                    ? `: VLM ${latest.hint} / 임베딩 ${latest.embeddingTop ?? latest.state}`
+                    : ""}
+                  )
                 </span>
               ) : (
                 <span className="text-slate-400">판정 보류 없음</span>
@@ -97,16 +109,18 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
                 {APP.mockBadge}
               </span>
             ) : null}
-            {(mode === "webcam" || mode === "file") && liveSource ? (
+            {liveMode && liveSource ? (
               <span
                 className={`rounded px-1.5 py-0.5 font-semibold ${
-                  liveSource === "vlm"
+                  liveSource === "vlm+embedding"
                     ? "bg-indigo-100 text-indigo-900"
-                    : "bg-slate-100 text-slate-600"
+                    : liveSource === "vlm"
+                      ? "bg-violet-100 text-violet-900"
+                      : "bg-slate-100 text-slate-600"
                 }`}
-                title="이 판정을 만든 분석기"
+                title="이 판정을 만든 경로"
               >
-                판정 출처 · {liveSource === "vlm" ? "VLM" : "휴리스틱"}
+                판정 출처 · {sourceText}
               </span>
             ) : null}
           </dl>
@@ -128,10 +142,21 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             >
               <StateIcon name={s.icon} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{s.labelKo}</span>
+              <span className="ml-auto font-mono text-[9px] font-normal opacity-80">
+                {Math.round((latest.probs[code] ?? 0) * 100)}%
+              </span>
             </li>
           );
         })}
       </ol>
+
+      {/* 임베딩 판정일 때는 5개 상태별 코사인 유사도도 함께 남긴다(판정 근거). */}
+      {latest.similarities ? (
+        <p className="mt-1.5 font-mono text-[10px] leading-snug text-slate-500">
+          임베딩 유사도{" "}
+          {STATE_ORDER.map((code) => `${code} ${latest.similarities![code].toFixed(3)}`).join(" · ")}
+        </p>
+      ) : null}
     </section>
   );
 }

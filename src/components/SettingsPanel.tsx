@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { APP, HYSTERESIS_SEC, SETTINGS_BOUNDS, SOFTMAX_TAU, VLM } from "@/lib/config";
+import { defaultEmbeddingModel } from "@/lib/embeddingClient";
 import { defaultModel, type VlmProvider } from "@/lib/vlmClient";
 import { useSessionStore } from "@/store/session";
 
@@ -276,8 +277,8 @@ export function SettingsPanel() {
                   {vlm.provider === "none"
                     ? "지금은 키 없이 브라우저 안 휴리스틱으로만 판정합니다."
                     : vlm.apiKey.trim()
-                      ? "2.5초마다 ROI 크롭을 보내 문장을 받습니다. 실패하면 휴리스틱으로 돌아갑니다."
-                      : "키를 넣으면 다음 분석 틱부터 VLM을 함께 씁니다."}
+                      ? "2.5초마다 ROI 크롭을 보내 캡션을 받고, 그 문장을 의미 임베딩으로 5개 상태와 비교해 판정합니다."
+                      : "키를 넣으면 다음 분석 틱부터 VLM+임베딩을 함께 씁니다."}
                 </span>
               </div>
               {vlmError ? (
@@ -291,6 +292,12 @@ export function SettingsPanel() {
               localStorage에만</b> 저장되고, 브라우저에서 제공자 API로 직접 호출합니다. 코드·git에는
               들어가지 않으며, 공용 PC에서는 키를 넣지 마세요.
             </p>
+            <p className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-snug text-slate-600">
+              같은 키로 의미 임베딩도 호출합니다(<span className="font-mono">text-embedding-3-small</span> /{" "}
+              <span className="font-mono">text-embedding-004</span>). 상태 프로토타입 5문장은 세션에서
+              최초 1회만 임베딩해 메모리에 두고, 그 뒤로는 캡션 1문장씩만 보냅니다. 임베딩 호출만
+              실패하면 VLM state_hint로 폴백하고 화면에 그 사실을 적습니다.
+            </p>
           </section>
 
           <section className="rounded-lg bg-slate-50 p-3">
@@ -303,6 +310,10 @@ export function SettingsPanel() {
                 <dd className="font-mono">{SOFTMAX_TAU}</dd>
               </div>
               <div className="flex justify-between gap-2">
+                <dt>임베딩 모델</dt>
+                <dd className="font-mono">{defaultEmbeddingModel("openai")}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
                 <dt>히스테리시스</dt>
                 <dd className="font-mono">
                   진입 {HYSTERESIS_SEC.enter}s / 해제 {HYSTERESIS_SEC.exit}s
@@ -310,7 +321,7 @@ export function SettingsPanel() {
               </div>
               <div className="flex justify-between gap-2">
                 <dt>프로토타입 문장</dt>
-                <dd className="font-mono">4개 + SMOKE</dd>
+                <dd className="font-mono">5개(S0~S4) + SMOKE</dd>
               </div>
             </dl>
             <p className="mt-2 text-[10px] leading-snug text-slate-400">

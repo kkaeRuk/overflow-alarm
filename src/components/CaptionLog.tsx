@@ -3,8 +3,8 @@
 
 import { useState } from "react";
 
-import { STATES } from "@/lib/config";
-import { describeEvidence } from "@/lib/evidence";
+import { STATE_ORDER, STATES } from "@/lib/config";
+import { describeEvidence, liveSourceLabel } from "@/lib/evidence";
 import { formatClock, formatLatency } from "@/lib/util";
 import { useSessionStore } from "@/store/session";
 
@@ -18,6 +18,10 @@ export function CaptionLog() {
   const roiPreview = useSessionStore((s) => s.roiPreview);
   const lastSampleAt = useSessionStore((s) => s.lastSampleAt);
   const analysisFps = useSessionStore((s) => s.settings.analysisFps);
+  const vlm = useSessionStore((s) => s.vlm);
+  const vlmError = useSessionStore((s) => s.vlmError);
+  const embeddingError = useSessionStore((s) => s.embeddingError);
+  const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const rows = logs.slice(-VISIBLE_LIMIT).reverse();
@@ -79,12 +83,14 @@ export function CaptionLog() {
                     {log.analyzer ? (
                       <span
                         className={`rounded px-1 text-[10px] font-semibold ${
-                          log.analyzer === "vlm"
+                          log.analyzer === "vlm+embedding"
                             ? "bg-indigo-100 text-indigo-900"
-                            : "bg-slate-100 text-slate-600"
+                            : log.analyzer === "vlm"
+                              ? "bg-violet-100 text-violet-900"
+                              : "bg-slate-100 text-slate-600"
                         }`}
                       >
-                        {log.analyzer === "vlm" ? "VLM" : "휴리스틱"}
+                        {liveSourceLabel(log.analyzer, { hasKey, vlmError, embeddingError })}
                       </span>
                     ) : null}
                     {log.hold ? (
@@ -112,13 +118,61 @@ export function CaptionLog() {
                           </div>
                         ))}
                       </dl>
+
+                      {/* 의미 임베딩 판정 근거: 5개 상태별 유사도와 softmax 확률 */}
+                      <div className="mt-2 rounded border border-slate-200 bg-white px-2 py-1.5">
+                        <p className="text-[10px] font-semibold text-slate-600">
+                          {log.similarities
+                            ? "상태별 의미 유사도 · 확률 (코사인 · softmax)"
+                            : "상태별 확률"}
+                        </p>
+                        <ul className="mt-1 space-y-0.5">
+                          {STATE_ORDER.map((code) => {
+                            const probability = log.probs[code] ?? 0;
+                            const similarity = log.similarities?.[code];
+                            const isTop = log.state === code;
+                            return (
+                              <li key={code} className="flex items-center gap-1.5 text-[10px]">
+                                <span
+                                  className={`w-20 shrink-0 truncate ${
+                                    isTop ? "font-bold text-slate-800" : "text-slate-500"
+                                  }`}
+                                >
+                                  {code} {STATES[code].labelKo}
+                                </span>
+                                {similarity === undefined ? null : (
+                                  <span className="w-14 shrink-0 font-mono text-slate-500">
+                                    {similarity.toFixed(3)}
+                                  </span>
+                                )}
+                                <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded bg-slate-200">
+                                  <span
+                                    className="block h-full rounded bg-slate-500"
+                                    style={{ width: `${Math.max(0, Math.min(100, probability * 100))}%` }}
+                                  />
+                                </span>
+                                <span className="w-9 shrink-0 text-right font-mono text-slate-600">
+                                  {Math.round(probability * 100)}%
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {log.analyzer === "vlm+embedding" ? (
+                          <p className="mt-1 text-[10px] leading-snug text-slate-500">
+                            VLM 힌트 {log.stateHint} · 임베딩 최상위 {log.embeddingTop ?? log.state}
+                            {log.hold
+                              ? ` — 캡션·임베딩 불일치로 판정 보류(표시는 위험한 쪽 ${log.state})`
+                              : ""}
+                          </p>
+                        ) : null}
+                      </div>
+
                       <p className="mt-1.5 text-[10px] text-slate-500">
                         위험도 {log.risk} · 판정 {log.state} ·{" "}
                         {log.source === "mock"
                           ? "모의 데이터"
-                          : log.analyzer === "vlm"
-                            ? "실시간 · VLM"
-                            : "실시간 · 휴리스틱"}
+                          : `실시간 · ${liveSourceLabel(log.analyzer ?? null, { hasKey, vlmError, embeddingError })}`}
                       </p>
                     </div>
                   ) : null}

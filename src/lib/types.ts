@@ -7,6 +7,14 @@ export type StateCode = "S0" | "S1" | "S2" | "S3" | "S4";
 export type StateHint = StateCode | "UNKNOWN";
 export type Mode = "mock" | "sample" | "file" | "webcam";
 
+/**
+ * 실시간 판정을 만든 경로. 화면과 로그에 그대로 밝힌다.
+ * - `vlm+embedding`: VLM 캡션 + 의미 임베딩 유사도 판정(설정에 키가 있을 때)
+ * - `vlm`: 임베딩 없이 VLM의 state_hint만 사용(임베딩 호출이 실패한 경우)
+ * - `heuristic`: 키가 없거나 VLM 호출이 실패해 브라우저 안 규칙으로 폴백
+ */
+export type LiveSource = "heuristic" | "vlm" | "vlm+embedding";
+
 /** 캡션의 근거 필드. 임베딩이 버리는 정보를 여기서 메운다(설계서 §3.5). */
 export interface Evidence {
   bubbles: {
@@ -43,7 +51,14 @@ export interface Judgement {
   state: StateCode;
   risk: number;
   probs: Record<StateCode, number>;
+  /** VLM 힌트와 임베딩 판정이 달라 '판정 보류'인 순간 */
   hold: boolean;
+  /** 임베딩 판정일 때만: 5개 상태별 코사인 유사도 */
+  similarities?: Record<StateCode, number>;
+  /** 임베딩 판정일 때: VLM이 말한 상태 힌트 */
+  hint?: StateCode;
+  /** 임베딩 판정일 때: 확률 최상위 상태(판정 보류면 state와 다를 수 있다) */
+  embeddingTop?: StateCode;
 }
 
 /** 위험도 타임라인 한 점(초, 0~100). */
@@ -68,7 +83,11 @@ export interface SessionLog {
   captionLatencyMs: number | null;
   source: "mock" | "live";
   /** 실시간(live) 로그에서만 채운다. 어느 분석기가 이 줄을 만들었는지 화면에 밝힌다. */
-  analyzer?: "heuristic" | "vlm";
+  analyzer?: LiveSource;
+  /** 임베딩 판정일 때: 5개 상태별 코사인 유사도(근거 펼침에 그대로 보여 준다) */
+  similarities?: Record<StateCode, number>;
+  /** 임베딩 판정일 때: 확률 최상위 상태(판정 보류면 state와 다를 수 있다) */
+  embeddingTop?: StateCode;
 }
 
 /** ROI는 정규화 좌표(0~1). 해상도가 바뀌어도 그대로 쓸 수 있게 하기 위함. */

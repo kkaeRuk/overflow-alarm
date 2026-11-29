@@ -1,6 +1,7 @@
 "use client";
 
 import { STATE_ALERTS, STATES } from "@/lib/config";
+import { liveSourceLabel } from "@/lib/evidence";
 import { useSessionStore } from "@/store/session";
 
 import { StateIcon } from "./StateIcon";
@@ -13,6 +14,10 @@ export function AlertBanner() {
   const latest = useSessionStore((s) => s.latest);
   const mode = useSessionStore((s) => s.mode);
   const liveSource = useSessionStore((s) => s.liveSource);
+  const sampleLive = useSessionStore((s) => s.sampleLive);
+  const vlm = useSessionStore((s) => s.vlm);
+  const vlmError = useSessionStore((s) => s.vlmError);
+  const embeddingError = useSessionStore((s) => s.embeddingError);
 
   if (!latest) return null;
   const alert = STATE_ALERTS[latest.state];
@@ -23,7 +28,9 @@ export function AlertBanner() {
     latest.state === "S4"
       ? "border-stone-900 bg-stone-900 text-stone-50"
       : "border-red-600 bg-red-600 text-white";
-  const simulated = mode === "mock" || mode === "sample";
+  const simulated = mode === "mock" || (mode === "sample" && !sampleLive);
+  const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
+  const sourceText = liveSourceLabel(liveSource, { hasKey, vlmError, embeddingError });
 
   return (
     <div
@@ -44,7 +51,7 @@ export function AlertBanner() {
           <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px]">모의 알림</span>
         ) : (
           <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px]">
-            실시간 · {liveSource === "vlm" ? "VLM" : "휴리스틱"}
+            실시간 · {sourceText}
           </span>
         )}
       </div>
