@@ -570,3 +570,69 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   미탐지는 화면이 거의 검은 경우에만 뜬다(README "미탐지 판정의 한계"에 명시).
 - 배포 직후 첫 로드가 이전 번들을 캐시해(`?v=6`) 미탐지가 뜨지 않았고, `?v=7`로 다시 열어 새 빌드를 확인했다.
   배포본 청크에 `미탐지` 문자열이 들어 있는 것도 curl로 확인했다.
+
+## 2026-11-30 (7차) 갱신 — 상태 변경 한국어 음성 안내
+
+요구: "상태 변경 시 한국어 음성 안내(Web Speech API)를 구현하고 gh-pages에 재배포". 단계 문구·S0 무음·
+수신 탭·UI 토글·iOS Safari 대응·탐색 중 연속 발화 방지까지 반영했다.
+
+### 바꾼 것
+
+- `src/lib/config.ts`: `SPEECH`(문구·`ko-KR`·rate/pitch/volume·settle 0.7초·최소 간격 5초·경고음 뒤
+  0.5초·storage key)와 `SPEECH_LINES`(S1~S4). 문구는 컴포넌트에 두지 않고 여기서만 온다.
+- `src/lib/speech.ts`(신규): `speechLineFor`(같은 단계 무음, S1은 S0·처음에서 올라올 때만, S0는
+  S3·S4에서 내려올 때만 "정상 상태로 돌아왔습니다."), `shouldAnnounce`(최소 간격), `isUrgentState`(S3·S4),
+  `makeSpeechAnnouncer`/`createSpeechAnnouncer`(`speechSynthesis` 없으면 no-op, 발화 전 `cancel()`,
+  한국어 음성 선택, `delayMs`, `unlock()`은 volume 0 발화로 iOS 잠금만 해제), 공용 발화기
+  `sharedSpeechAnnouncer`, 켜짐/꺼짐 localStorage(`overflow-alarm:speech`, 기본 켜짐).
+- `src/lib/useSpeechAnnouncer.ts`(신규): 모의·샘플·파일·웹캠의 `latest` 판정이 바뀔 때 발화. 같은 단계
+  반복 무시, 상태 변경마다 예약을 새로 잡아 0.7초 조용해진 뒤 한 번만(탐색 중 연속 발화 방지), 5초 최소
+  간격(S3·S4·정상 복귀 예외), 모드 전환·끄기·언마운트 때 취소. `수신` 모드는 RemoteReceiver가 직접 읽음.
+- `src/store/session.ts`: `speechEnabled`(기본 true)·`hydrateSpeech`·`setSpeechEnabled`(저장).
+- UI: `TopBar`에 `🔊 음성 켜짐/🔇 음성 꺼짐` 토글(모든 탭, aria-pressed, 켜는 클릭 안에서 "음성 안내를
+  켭니다" 발화 = iOS 잠금 해제 겸 확인). `SettingsPanel`에 음성 안내 섹션(같은 체크박스·`음성 테스트`·
+  미지원 브라우저 안내). `RemoteReceiver`는 받은 알림의 단계가 바뀔 때 같은 문구를 읽고(경고음 뒤 0.5초),
+  `음소거`는 경고음과 음성 안내를 함께 끈다. `알림 수신 시작` 클릭에서 `unlock()`.
+- 테스트 34개 추가(`speech.test.ts` 15, `useSpeechAnnouncer.test.tsx` 11, `remoteAlert.test.tsx` 4,
+  `speechToggle.test.tsx` 4).
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npm run lint` (`eslint`) | **통과, 0 problems** |
+| `npx tsc --noEmit` | **성공**(strict) |
+| `npm test` (`vitest run`) | **263 tests passed / 18 files** (229 → 263, +34) |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, 정적 3페이지 생성 |
+
+**main / gh-pages**
+- main: `ee13959` feat: 상태 변경 한국어 음성 안내(speechSynthesis)와 상단 음성 토글
+- gh-pages: `1681588` deploy: 상태 변경 한국어 음성 안내(speechSynthesis)와 음성 토글
+
+### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=9)
+
+발화 호출을 확인하려고 페이지에서 `speechSynthesis.speak`를 감싸 `{text, lang, volume}`만 기록했다
+(사이트 동작은 바꾸지 않음). 이 Chrome에는 한국어 음성 팩이 없어 실제 소리는 들을 수 없고, 호출·언어
+지정(`ko-KR`)까지 확인했다.
+
+| 확인 | 결과 |
+|---|---|
+| 상단 토글 | `음성 안내 끄기` 버튼 `aria-pressed=true`, `🔊 음성 켜짐` (기본값) |
+| 모의 S1(00:10) | `예열 중입니다. 잔기포가 올라오고 있어요.` · lang `ko-KR` · volume 1 |
+| 모의 S2(00:15) | `팔팔 끓고 있습니다.` |
+| 모의 S3(00:25, +5초 연속 이동) | `넘침 위험! 불을 줄여 주세요.` (연속 이동 중 마지막 단계만 1회) |
+| 설정 → 음성 테스트 | `음성 안내가 켜져 있습니다. 이 소리가 들리면 준비된 거예요.` |
+| 토글 끄기 | 라벨 `음성 꺼짐`·`aria-pressed=false`, storage `off`. 끈 상태로 20초→25초(S2→S3) 이동해도 발화 0건 |
+| 토글 켜기 | `음성 안내를 켭니다.` 발화, 라벨 `음성 켜짐` |
+| 수신 탭 | 상단 토글이 그대로 보임. 방 코드 `pot-alarm-speechcheck-2f9k`(임시 고유 토픽)로 구독 후 ntfy로 `[S4] …` 게시 → S4 배지·경고 띠와 함께 `탄화 위험! 지금 불을 끄고 환기해 주세요.` 발화(경고음 뒤 0.5초). `알림 수신 시작` 클릭의 `unlock()`은 volume 0 빈 발화 1건 |
+| 스크린샷 | `downloads/overflow-alarm-shots/2026-11-30-speech/` (01 모의 S3·토글, 02 설정 음성 안내, 03 수신 탭, 04 수신 S4) |
+
+### 확인하지 못한 것 / 주의
+
+- **실제 소리와 한국어 억양은 이 환경에서 확인하지 못했다.** 검증용 Chrome에 한국어 음성 팩이 없어
+  발화 호출·`lang=ko-KR` 지정까지만 확인했다. 아이폰 Safari·안드로이드 Chrome의 실기기에서 한 번
+  들어 봐야 한다(무음 모드에서는 들리지 않는다).
+- iOS Safari 오디오 잠금 해제는 토글·`알림 수신 시작` 클릭 안의 발화로 처리했지만 실기기에서는
+  확인하지 못했다(코드 경로·단위 테스트만).
+- 수신 탭 발화는 임시 고유 토픽(`pot-alarm-speechcheck-2f9k`)으로 확인했고, 사용자의 기존 방 코드
+  (`pot-alarm-6y69q8`)로는 시험 메시지를 보내지 않았다.
