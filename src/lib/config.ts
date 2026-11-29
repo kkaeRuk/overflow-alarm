@@ -1,7 +1,7 @@
 // 모든 임계값·프로토타입 문장·샘플 목록·ROI 기본값은 이 파일에서만 온다.
 // 컴포넌트에 숫자를 직접 쓰지 않는다(설계서 §4.2 규칙 6).
 
-import type { Evidence, RoiRect, Settings, StateCode } from "./types";
+import type { Evidence, Mode, RoiRect, Settings, StateCode } from "./types";
 
 export const APP = {
   title: "끓어 넘침 알리미",
@@ -155,6 +155,36 @@ export const PLAYBACK = {
   seekStepSec: 0.1,
   /** 모의 탐색 바의 최소 간격(초). 모의 각본이 1초마다 한 줄이라 1초다. */
   mockSeekStepSec: 1,
+} as const;
+
+/**
+ * 원격 알림(공기계 → 다른 폰). 서버 없이 기기 사이를 잇는 무료 공개 pub/sub 릴레이
+ * `ntfy.sh`를 쓴다. 방 코드가 곧 토픽 이름이고, 아는 사람은 누구나 구독할 수 있으므로
+ * 화면·문서에서 "방 코드는 비밀번호와 같다"고 밝힌다. 보내는 것은 단계·위험도·캡션 문장뿐이고
+ * 사진·영상은 보내지 않는다.
+ *
+ * ntfy.sh 제한(공개 서버 기본값): 메시지 1건 4KB, 하루 250건, 방문자당 동시 요청 60건.
+ * 한 세션에서 단계가 바뀔 때만 보내므로(45초 모의 세션 = 5건 안팎) 데모에는 넉넉하다.
+ */
+export const REMOTE = {
+  baseUrl: "https://ntfy.sh",
+  storageKey: "overflow-alarm:remote",
+  /** 방 코드 접두어. 새 코드는 `pot-alarm-a3k9x2`처럼 만든다. */
+  roomPrefix: "pot-alarm-",
+  roomCodeLength: 6,
+  /** 방 코드에 쓸 수 있는 글자(ntfy 토픽 허용 문자와 같다). 헷갈리는 0/1/l/o는 뺐다. */
+  roomAlphabet: "23456789abcdefghjkmnpqrstuvwxyz",
+  maxRoomLength: 64,
+  /** 배포 주소. 수신 링크는 `?receive=<방 코드>`를 붙여 만든다. */
+  appUrl: "https://kkaeruk.github.io/overflow-alarm/",
+  /** `high` 기준에서 원격 알림을 보내는 단계(주의 이상). */
+  highStates: ["S2", "S3", "S4"] as StateCode[],
+  /** 수신 화면에서 경고음을 울리는 단계. */
+  beepStates: ["S2", "S3", "S4"] as StateCode[],
+  /** 수신 로그에 남기는 최대 건수. */
+  maxLog: 30,
+  /** ntfy 게시(POST)와 구독(SSE) 요청 제한 시간(ms). */
+  sendTimeoutMs: 8000,
 } as const;
 
 export const DEFAULT_ROI: RoiRect = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
@@ -609,11 +639,12 @@ export const MOCK_CONFIDENCE = { min: 0.62, max: 0.9 } as const;
 /** 모의 캡션 지연(ms). 실제 측정 전이므로 화면에도 "모의"로 표기한다. */
 export const MOCK_CAPTION_LATENCY_MS = { min: 1200, max: 2400 } as const;
 
-export const MODE_LABELS: Array<{ id: "mock" | "sample" | "file" | "webcam"; label: string }> = [
+export const MODE_LABELS: Array<{ id: Mode; label: string }> = [
   { id: "mock", label: "모의" },
   { id: "sample", label: "샘플" },
   { id: "file", label: "파일" },
   { id: "webcam", label: "웹캠" },
+  { id: "receive", label: "수신" },
 ];
 
 export const HELP_TEXT = {
@@ -634,6 +665,10 @@ export const HELP_TEXT = {
     "모의 영상(public/samples/mock_boiling.mp4)을 불러오지 못했습니다. 파일이 있는지 확인해 주세요. 판정·로그는 그대로 재생됩니다.",
   mockVideoNote:
     "모의 모드 영상은 직접 촬영본이 준비되기 전까지 Pexels 무료 클립(12초)을 반복 재생합니다. 화면의 위험도·캡션은 45초 모의 각본을 따라가므로 영상과 단계가 정확히 겹치지는 않습니다. 탐색 바로 원하는 단계를 바로 띄울 수 있습니다.",
+  remote:
+    "원격 알림은 무료 공개 릴레이 ntfy.sh를 거쳐 다른 폰으로 갑니다. 방 코드가 곧 토픽 이름이라 아는 사람은 구독할 수 있으니, 발표·시연이 끝나면 새 코드로 바꾸세요. 보내는 것은 단계·위험도·캡션 문장뿐이고 사진·영상은 보내지 않습니다.",
+  remoteReceive:
+    "같은 방 코드를 ntfy 앱에서 구독하면 이 화면을 닫아도 폰이 잠겨 있어도 푸시 알림을 받습니다. 알림음은 iOS Safari가 사용자 클릭 뒤에만 소리를 내도록 막기 때문에 `알림 수신 시작`을 누를 때 오디오를 함께 열어 둡니다.",
 } as const;
 
 /** 웹캠 요청 제원. 휴대폰 세로 화면에서도 16:9 가로 프레임이 먼저 열리게 한다. */

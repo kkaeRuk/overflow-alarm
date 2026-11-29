@@ -5,7 +5,11 @@
 // 단계가 늘어나면 STATES·PROTOTYPES·PROBS 등 Record<StateCode, …>를 모두 함께 고쳐야 한다.
 export type StateCode = "S0" | "S1" | "S2" | "S3" | "S4";
 export type StateHint = StateCode | "UNKNOWN";
-export type Mode = "mock" | "sample" | "file" | "webcam";
+/**
+ * 상단 모드 탭. `receive`는 분석 화면이 아니라 다른 폰에서 보낸 원격 알림을 받는
+ * 수신 화면이다(2026-11-29 추가).
+ */
+export type Mode = "mock" | "sample" | "file" | "webcam" | "receive";
 
 /**
  * 실시간 판정을 만든 경로. 화면과 로그에 그대로 밝힌다.
@@ -101,6 +105,26 @@ export interface RoiRect {
   y: number;
   w: number;
   h: number;
+}
+
+/**
+ * 원격 알림(공기계 → 다른 폰) 설정. 브라우저 localStorage에만 둔다.
+ * - level `all`: 판정 단계가 바뀔 때마다
+ * - level `high`: 주의·위험(S2 이상)으로 바뀔 때만
+ */
+export type RemoteLevel = "all" | "high";
+
+export interface RemoteSettings {
+  enabled: boolean;
+  room: string;
+  level: RemoteLevel;
+}
+
+/** 마지막 원격 알림 전송 결과(설정 패널·화면 상단 바가 함께 보여 준다). */
+export interface RemoteSendStatus {
+  kind: "idle" | "sending" | "ok" | "error";
+  at: number | null;
+  message: string | null;
 }
 
 /** 설정 패널에서만 바뀌는 값. 기본값은 config.ts에 있다. */

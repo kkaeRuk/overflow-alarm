@@ -14,6 +14,14 @@ import {
   findSample,
 } from "@/lib/config";
 import { buildMockFrame } from "@/lib/mockSession";
+import {
+  DEFAULT_REMOTE,
+  IDLE_REMOTE_STATUS,
+  generateRoomCode,
+  loadRemoteSettings,
+  normalizeRoomCode,
+  saveRemoteSettings,
+} from "@/lib/remoteAlert";
 import { normalizeRoi } from "@/lib/roi";
 import { buildSampleFrame, sampleDuration } from "@/lib/sampleSession";
 import type {
@@ -21,6 +29,8 @@ import type {
   Judgement,
   LiveSource,
   Mode,
+  RemoteSendStatus,
+  RemoteSettings,
   RiskPoint,
   RoiRect,
   SessionLog,
@@ -69,6 +79,13 @@ interface SessionState {
   vlmError: string | null;
   /** 마지막 임베딩 호출 오류(VLM 힌트로 폴백 중). 성공하면 null. */
   embeddingError: string | null;
+
+  /** 원격 알림(공기계 → 다른 폰) 설정. 브라우저 localStorage에만 저장한다. */
+  remote: RemoteSettings;
+  /** 마지막 원격 알림 전송 결과(화면 상단 바·설정 패널이 함께 보여 준다). */
+  remoteStatus: RemoteSendStatus;
+  /** 수신 탭이 구독할 방 코드. URL의 `?receive=`에서도 채운다. */
+  receiveRoom: string;
 
   /** 샘플 재생 위치(초). 샘플 모드의 모의 판정을 1초 간격으로 밀어 넣는 데 쓴다. */
   sampleElapsed: number;
@@ -126,6 +143,14 @@ interface SessionState {
   rotateView: () => void;
   resetView: () => void;
 
+  /** 저장된 원격 알림 설정을 브라우저에서 한 번 읽어 온다(하이드레이션 뒤 호출). */
+  hydrateRemote: () => void;
+  updateRemote: (patch: Partial<RemoteSettings>) => void;
+  /** 새 방 코드를 만들어 저장한다(켜짐 상태는 그대로). */
+  newRemoteRoom: () => void;
+  setRemoteStatus: (status: RemoteSendStatus) => void;
+  setReceiveRoom: (room: string) => void;
+
   /** 저장된 VLM 설정을 브라우저에서 한 번 읽어 온다(하이드레이션 뒤 호출). */
   hydrateVlm: () => void;
   updateVlm: (patch: Partial<VlmConfig>) => void;
@@ -171,6 +196,10 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   liveSource: null,
   vlmError: null,
   embeddingError: null,
+
+  remote: DEFAULT_REMOTE,
+  remoteStatus: IDLE_REMOTE_STATUS,
+  receiveRoom: "",
 
   sampleElapsed: 0,
   sampleLive: false,
@@ -483,6 +512,32 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     })),
 
   resetView: () => set({ viewRotation: 0 }),
+
+  hydrateRemote: () => {
+    const remote = loadRemoteSettings();
+    set({ remote, receiveRoom: remote.room });
+  },
+
+  updateRemote: (patch) => {
+    const current = get().remote;
+    const next: RemoteSettings = {
+      enabled: patch.enabled ?? current.enabled,
+      room: patch.room === undefined ? current.room : normalizeRoomCode(patch.room),
+      level: patch.level ?? current.level,
+    };
+    saveRemoteSettings(next);
+    set({ remote: next });
+  },
+
+  newRemoteRoom: () => {
+    const next: RemoteSettings = { ...get().remote, room: generateRoomCode() };
+    saveRemoteSettings(next);
+    set({ remote: next, receiveRoom: next.room });
+  },
+
+  setRemoteStatus: (status) => set({ remoteStatus: status }),
+
+  setReceiveRoom: (room) => set({ receiveRoom: normalizeRoomCode(room) }),
 
   // localStorage는 브라우저에만 있으므로, 하이드레이션이 끝난 뒤 page.tsx에서 한 번 부른다.
   hydrateVlm: () => set({ vlm: loadVlmConfig() }),

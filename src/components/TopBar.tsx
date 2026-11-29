@@ -9,6 +9,7 @@ import { StateIcon } from "./StateIcon";
 
 export function TopBar() {
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
+  const mode = useSessionStore((s) => s.mode);
 
   return (
     <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5">
@@ -24,7 +25,7 @@ export function TopBar() {
 
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <ModeSwitch />
-        <StateBadge compact />
+        {mode === "receive" ? null : <StateBadge compact />}
         <button
           type="button"
           className="btn"

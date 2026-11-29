@@ -59,6 +59,13 @@ body {
   background: #1e293b;
 }
 
+/* 상단 원격 알림 바처럼 한 줄에 여러 버튼이 들어가는 자리의 작은 버튼 */
+.btn-xs {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.6875rem;
+  border-radius: 6px;
+}
+
 .seg-btn {
   border-radius: 6px;
   padding: 0.3rem 0.65rem;

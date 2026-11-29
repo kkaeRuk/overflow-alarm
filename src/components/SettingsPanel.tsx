@@ -2,8 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { APP, HYSTERESIS_SEC, SETTINGS_BOUNDS, SOFTMAX_TAU, VLM } from "@/lib/config";
+import { APP, HELP_TEXT, HYSTERESIS_SEC, SETTINGS_BOUNDS, SOFTMAX_TAU, VLM } from "@/lib/config";
 import { defaultEmbeddingModel } from "@/lib/embeddingClient";
+import { ntfyRemoteAlert } from "@/lib/adapters/remoteAlert";
+import {
+  copyToClipboard,
+  currentAppUrl,
+  formatClockOfDay,
+  remoteReceiveUrl,
+} from "@/lib/remoteAlert";
+import { sendTestAlert } from "@/lib/useRemoteAlertSender";
 import { defaultModel, type VlmProvider } from "@/lib/vlmClient";
 import { useSessionStore } from "@/store/session";
 
@@ -79,6 +87,12 @@ export function SettingsPanel() {
   const updateVlm = useSessionStore((s) => s.updateVlm);
   const clearVlmKey = useSessionStore((s) => s.clearVlmKey);
   const vlmError = useSessionStore((s) => s.vlmError);
+  const remote = useSessionStore((s) => s.remote);
+  const remoteStatus = useSessionStore((s) => s.remoteStatus);
+  const updateRemote = useSessionStore((s) => s.updateRemote);
+  const newRemoteRoom = useSessionStore((s) => s.newRemoteRoom);
+  const setRemoteStatus = useSessionStore((s) => s.setRemoteStatus);
+  const [remoteCopied, setRemoteCopied] = useState<"idle" | "ok" | "fail">("idle");
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -173,6 +187,108 @@ export function SettingsPanel() {
               unit="초"
               onChange={(value) => updateSettings({ chartWindowSec: value })}
             />
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              원격 알림 (다른 폰으로)
+            </h3>
+            <label
+              htmlFor="remote-enabled"
+              className="flex items-center gap-2 text-xs font-semibold text-slate-700"
+            >
+              <input
+                id="remote-enabled"
+                type="checkbox"
+                className="h-4 w-4"
+                checked={remote.enabled}
+                onChange={(event) => updateRemote({ enabled: event.target.checked })}
+              />
+              원격 알림 켜기
+            </label>
+            <div>
+              <label htmlFor="remote-room" className="text-xs font-semibold text-slate-700">
+                방 코드(채널명)
+              </label>
+              <input
+                id="remote-room"
+                type="text"
+                className="field mt-1 font-mono text-xs"
+                value={remote.room}
+                placeholder="pot-alarm-a3k9x2"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(event) => updateRemote({ room: event.target.value })}
+              />
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <button type="button" className="btn btn-xs" onClick={newRemoteRoom}>
+                  새 코드 생성
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={!remote.room}
+                  onClick={async () => {
+                    const link = remoteReceiveUrl(remote.room, currentAppUrl());
+                    setRemoteCopied((await copyToClipboard(link)) ? "ok" : "fail");
+                  }}
+                >
+                  {remoteCopied === "ok" ? "복사됨" : "수신 링크 복사"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => void sendTestAlert(ntfyRemoteAlert, remote.room, setRemoteStatus)}
+                >
+                  테스트 알림 보내기
+                </button>
+              </div>
+              {remote.room ? (
+                <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
+                  {remoteReceiveUrl(remote.room, currentAppUrl())}
+                </p>
+              ) : null}
+              {remoteCopied === "fail" ? (
+                <p className="mt-1 text-[10px] text-amber-800">
+                  브라우저가 클립보드 복사를 막았습니다. 위 링크를 길게 눌러 복사해 주세요.
+                </p>
+              ) : null}
+            </div>
+            <div>
+              <label htmlFor="remote-level" className="text-xs font-semibold text-slate-700">
+                알림 기준
+              </label>
+              <select
+                id="remote-level"
+                className="field mt-1"
+                value={remote.level}
+                onChange={(event) =>
+                  updateRemote({ level: event.target.value === "high" ? "high" : "all" })
+                }
+              >
+                <option value="all">매 단계 변경 시</option>
+                <option value="high">주의·위험(S2 이상)만</option>
+              </select>
+            </div>
+            {remoteStatus.kind !== "idle" ? (
+              <p
+                aria-live="polite"
+                className={`rounded border px-1.5 py-1 text-[10px] leading-snug ${
+                  remoteStatus.kind === "error"
+                    ? "border-red-300 bg-red-50 text-red-800"
+                    : "border-slate-200 bg-slate-50 text-slate-600"
+                }`}
+              >
+                {remoteStatus.kind === "sending"
+                  ? "테스트 알림을 보내는 중…"
+                  : remoteStatus.kind === "ok"
+                    ? `보냈습니다${remoteStatus.at ? ` · ${formatClockOfDay(remoteStatus.at)}` : ""}`
+                    : `보내지 못했습니다 · ${remoteStatus.message ?? "이유 없음"}`}
+              </p>
+            ) : null}
+            <p className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-snug text-slate-600">
+              {HELP_TEXT.remote}
+            </p>
           </section>
 
           <section className="space-y-2">
