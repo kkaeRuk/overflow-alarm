@@ -40,6 +40,9 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
   ROI 크롭 미리보기) + 3단계 실시간 분석(휴리스틱 `liveAnalyzer.ts`, VLM `vlmClient.ts`,
   의미 임베딩 판정 `embeddingClient.ts`·`embeddingClassifier.ts`, `livePipeline.ts`,
   탐색 바·±5초·배속, 샘플 실시간 분석 토글, 화면 회전 버튼)
+- 추가(2026-11-29): 공기계→다른 폰 원격 알림(`ntfy.sh`)과 `수신` 탭. 모드 탭이 5개
+  (모의·샘플·파일·웹캠·수신)가 되었고, 분석 화면 위에 컴팩트 원격 알림 바가 늘 보인다.
+  송신은 모드와 무관하게 판정 단계가 바뀔 때 자동, 수신은 `EventSource(.../sse)`.
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도
@@ -48,7 +51,11 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 src/app/page.tsx          단일 화면 (좌:우 = 3:2)
 src/app/layout.tsx        메타데이터·전역 스타일
 src/components/           TopBar, ModeSwitch, VideoCanvas, StateBadge, RiskChart,
-                          CaptionLog, SettingsPanel, StateIcon
+                          CaptionLog, SettingsPanel, StateIcon, RemoteAlertBar, RemoteReceiver
+src/lib/remoteAlert.ts    방 코드·수신 링크·localStorage 설정, 단계 변경 감지, 본문 형식/파싱
+src/lib/adapters/remoteAlert.ts  ntfy.sh 게시(POST)·구독(SSE) 실제 구현 + 테스트용 mock
+src/lib/useRemoteAlertSender.ts  판정 단계가 바뀔 때 원격 알림을 보내는 훅
+src/lib/alertSound.ts     수신 경고음(Web Audio, iOS 클릭 잠금 해제)
 src/lib/config.ts         임계값·프로토타입 문장·샘플 목록·ROI 기본값·모의 세션 정의
 src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, RoiRect
 src/lib/mockSession.ts    110초 모의 세션 데이터 생성기(실제 추론 아님)
