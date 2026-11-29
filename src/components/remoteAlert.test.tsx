@@ -5,6 +5,8 @@ import Home from "@/app/page";
 import { RemoteReceiver } from "@/components/RemoteReceiver";
 import { createMockRemoteAlertAdapter } from "@/lib/adapters/remoteAlert";
 import { DEFAULT_REMOTE } from "@/lib/remoteAlert";
+import { SPEECH } from "@/lib/config";
+import type { SpeechAnnouncer } from "@/lib/speech";
 import { useSessionStore } from "@/store/session";
 
 beforeEach(() => {
@@ -18,8 +20,22 @@ beforeEach(() => {
     latestCaption: null,
     logs: [],
     riskSeries: [],
+    speechEnabled: true,
   });
 });
+
+function makeFakeAnnouncer() {
+  const lines: string[] = [];
+  const announcer: SpeechAnnouncer & { lines: string[] } = {
+    supported: true,
+    lines,
+    unlock: () => undefined,
+    announce: (text) => lines.push(text),
+    cancel: () => undefined,
+    dispose: () => undefined,
+  };
+  return announcer;
+}
 
 function emit(adapter: ReturnType<typeof createMockRemoteAlertAdapter>, message: string) {
   act(() => {
@@ -103,6 +119,61 @@ describe("수신 탭", () => {
     fireEvent.click(screen.getByRole("button", { name: "연결 끊기" }));
 
     expect(screen.getByText("연결 안 됨")).toBeTruthy();
+  });
+});
+
+describe("수신 탭 음성 안내", () => {
+  function start(announcer: ReturnType<typeof makeFakeAnnouncer>) {
+    const adapter = createMockRemoteAlertAdapter();
+    render(<RemoteReceiver adapter={adapter} announcer={announcer} />);
+    fireEvent.change(screen.getByLabelText("방 코드"), { target: { value: "pot-alarm-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "알림 수신 시작" }));
+    return adapter;
+  }
+
+  it("받은 알림의 단계가 바뀔 때 그 단계를 한국어로 읽는다", () => {
+    const announcer = makeFakeAnnouncer();
+    const adapter = start(announcer);
+
+    emit(adapter, "[S2] 팔팔 끓음 · 위험도 58 · 20:31:05 · 웹캠\n물이 팔팔 끓습니다.");
+    expect(announcer.lines).toEqual([SPEECH.lines.S2]);
+
+    // 같은 단계가 다시 와도 반복해 읽지 않는다.
+    emit(adapter, "[S2] 팔팔 끓음 · 위험도 60 · 20:31:06 · 웹캠\n계속 끓고 있습니다.");
+    expect(announcer.lines).toEqual([SPEECH.lines.S2]);
+
+    emit(adapter, "[S3] 넘침 위험 · 위험도 92 · 20:31:07 · 웹캠\n거품이 차올랐습니다.");
+    expect(announcer.lines).toEqual([SPEECH.lines.S2, SPEECH.lines.S3]);
+  });
+
+  it("음성 안내가 꺼져 있으면 읽지 않는다", () => {
+    useSessionStore.setState({ speechEnabled: false });
+    const announcer = makeFakeAnnouncer();
+    const adapter = start(announcer);
+
+    emit(adapter, "[S3] 넘침 위험 · 위험도 92 · 20:31:05 · 웹캠\n거품이 차올랐습니다.");
+
+    expect(announcer.lines).toEqual([]);
+    expect(screen.getByText("거품이 테두리까지 찼습니다")).toBeTruthy();
+  });
+
+  it("음소거를 누르면 경고음과 함께 음성 안내도 멈춘다", () => {
+    const announcer = makeFakeAnnouncer();
+    const adapter = start(announcer);
+
+    fireEvent.click(screen.getByRole("button", { name: /소리 켜짐/ }));
+    emit(adapter, "[S4] 탄화 위험 · 위험도 96 · 20:31:05 · 웹캠\n바닥이 탔습니다.");
+
+    expect(announcer.lines).toEqual([]);
+  });
+
+  it("테스트 메시지에는 단계가 없으므로 읽지 않는다", () => {
+    const announcer = makeFakeAnnouncer();
+    const adapter = start(announcer);
+
+    emit(adapter, "[TEST] 원격 알림 테스트 · 20:31:05\n테스트 알림이 도착했습니다.");
+
+    expect(announcer.lines).toEqual([]);
   });
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
-import { APP } from "@/lib/config";
+import { APP, SPEECH } from "@/lib/config";
+import { sharedSpeechAnnouncer } from "@/lib/speech";
 import { useSessionStore } from "@/store/session";
 
 import { ModeSwitch } from "./ModeSwitch";
@@ -10,6 +11,18 @@ import { StateIcon } from "./StateIcon";
 export function TopBar() {
   const setSettingsOpen = useSessionStore((s) => s.setSettingsOpen);
   const mode = useSessionStore((s) => s.mode);
+  const speechEnabled = useSessionStore((s) => s.speechEnabled);
+  const setSpeechEnabled = useSessionStore((s) => s.setSpeechEnabled);
+
+  // 토글은 어느 탭에서든(수신 탭 포함) 보인다. 켜는 클릭 안에서 바로 한 마디 읽어
+  // iOS Safari의 오디오 잠금도 함께 풀고, 소리가 나는지 그 자리에서 확인할 수 있게 한다.
+  const toggleSpeech = () => {
+    const voice = sharedSpeechAnnouncer();
+    const next = !speechEnabled;
+    setSpeechEnabled(next);
+    if (next) voice.announce(SPEECH.enabledLine);
+    else voice.cancel();
+  };
 
   return (
     <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5">
@@ -26,6 +39,16 @@ export function TopBar() {
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <ModeSwitch />
         {mode === "receive" ? null : <StateBadge compact />}
+        <button
+          type="button"
+          className="btn"
+          onClick={toggleSpeech}
+          aria-pressed={speechEnabled}
+          aria-label={speechEnabled ? "음성 안내 끄기" : "음성 안내 켜기"}
+        >
+          <span aria-hidden>{speechEnabled ? "🔊" : "🔇"}</span>
+          음성 {speechEnabled ? "켜짐" : "꺼짐"}
+        </button>
         <button
           type="button"
           className="btn"

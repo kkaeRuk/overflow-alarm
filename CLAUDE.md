@@ -46,6 +46,10 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 - 추가(2026-11-30): ROI가 냄비 화면이 아닐 때 **`미탐지`** 상태. VLM 응답의 `pot_present`가
   false이면 5단계·임베딩 판정을 돌리지 않고 회색 중립 배지(`미탐지`/`냄비 화면 아님`)로 보여 주며,
   위험도 0·경보·원격 알림 없음. 휴리스틱은 화면이 거의 검은 경우만 미탐지다. 모의·샘플의 S0는 그대로 S0.
+- 추가(2026-11-30): **상태 변경 한국어 음성 안내**(`speechSynthesis`). 상단 `🔊 음성` 토글(기본 켜짐,
+  localStorage `overflow-alarm:speech`), 설정 패널의 같은 토글·`음성 테스트`. S1~S4 문구는
+  `config.ts`의 `SPEECH`에만 있고, S0·미탐지는 무음(위험→S0 복귀만 한 마디). 탐색 중 연속 발화 방지
+  (0.7초 settle, 5초 최소 간격, S3·S4 예외), 새 발화 전 `cancel()`. 수신 탭도 같은 문구를 읽는다.
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도
@@ -59,6 +63,8 @@ src/lib/remoteAlert.ts    방 코드·수신 링크·localStorage 설정, 단계
 src/lib/adapters/remoteAlert.ts  ntfy.sh 게시(POST)·구독(SSE) 실제 구현 + 테스트용 mock
 src/lib/useRemoteAlertSender.ts  판정 단계가 바뀔 때 원격 알림을 보내는 훅
 src/lib/alertSound.ts     수신 경고음(Web Audio, iOS 클릭 잠금 해제)
+src/lib/speech.ts         상태 변경 한국어 음성 안내(speechSynthesis, 문구 선택·겹침 방지·no-op)
+src/lib/useSpeechAnnouncer.ts  판정 단계가 바뀔 때 음성 안내를 읽는 훅(탐색 중 연속 발화 방지)
 src/lib/config.ts         임계값·프로토타입 문장·샘플 목록·ROI 기본값·모의 세션 정의
 src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, RoiRect
 src/lib/mockSession.ts    110초 모의 세션 데이터 생성기(실제 추론 아님)

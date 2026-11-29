@@ -187,6 +187,44 @@ export const REMOTE = {
   sendTimeoutMs: 8000,
 } as const;
 
+/**
+ * 상태 변경 한국어 음성 안내(browser `speechSynthesis`).
+ * 문구·간격은 모두 이곳에서만 온다(컴포넌트에 문장을 흩어 두지 않는다).
+ * S0·미탐지는 기본 무음이다 — 1초마다 같은 상태를 읽으면 수다가 되기 때문이다.
+ */
+export const SPEECH_LINES = {
+  S1: "예열 중입니다. 잔기포가 올라오고 있어요.",
+  S2: "팔팔 끓고 있습니다.",
+  S3: "넘침 위험! 불을 줄여 주세요.",
+  S4: "탄화 위험! 지금 불을 끄고 환기해 주세요.",
+} as const;
+
+export const SPEECH = {
+  lang: "ko-KR",
+  rate: 1,
+  pitch: 1,
+  volume: 1,
+  /** 단계별 문구. S0(안전)은 문구가 없다(아래 recoveredLine만 조건부로 쓴다). */
+  lines: SPEECH_LINES,
+  /** 위험 단계(S3·S4)에서 S0로 내려왔을 때만 한 마디. */
+  recoveredLine: "정상 상태로 돌아왔습니다.",
+  /** 토글을 켤 때(iOS Safari는 사용자 클릭 안의 첫 발화로 오디오 잠금이 풀린다). */
+  enabledLine: "음성 안내를 켭니다.",
+  /** 설정 패널의 `음성 테스트` 버튼. */
+  testLine: "음성 안내가 켜져 있습니다. 이 소리가 들리면 준비된 거예요.",
+  /**
+   * 탐색 바를 끌거나 판정이 흔들릴 때 상태가 연달아 바뀐다. 마지막 변경 뒤 이만큼
+   * 조용하면 그때 한 번만 말한다(ms).
+   */
+  settleMs: 700,
+  /** 발화 사이 최소 간격(ms). 위험 단계(S3·S4)는 이 제한을 받지 않는다. */
+  minIntervalMs: 5000,
+  /** 수신 화면에서 경고음(Web Audio)이 먼저 울리고 말이 겹치지 않도록 두는 간격(ms). */
+  beepGapMs: 500,
+  /** 음성 안내 켜짐/꺼짐을 기억하는 localStorage 키. */
+  storageKey: "overflow-alarm:speech",
+} as const;
+
 export const DEFAULT_ROI: RoiRect = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
 export const MIN_ROI_SIZE = 0.08;
 

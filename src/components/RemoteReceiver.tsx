@@ -4,6 +4,8 @@
 //   - `알림 수신 시작` 클릭 안에서 Web Audio를 열어 둔다(iOS Safari는 클릭 없이는 소리를 못 낸다).
 //   - EventSource('https://ntfy.sh/<방>/sse') 구독 → 도착 즉시 단계 배지·위험도·캡션·경고 띠.
 //   - S2 이상이면 짧은 경고음(음소거 가능).
+//   - `음성 안내`가 켜져 있으면 받은 알림의 단계가 바뀔 때 한국어로도 읽는다
+//     (경고음이 먼저 울리고 `SPEECH.beepGapMs` 뒤에 말한다).
 //   - 아래쪽에 ntfy 앱으로 같은 방을 구독하면 화면이 꺼져 있어도 푸시를 받는다는 안내.
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,7 +16,7 @@ import {
   type RemoteAlertAdapter,
   type RemoteSubscription,
 } from "@/lib/adapters/remoteAlert";
-import { REMOTE, STATES, STATE_ALERTS } from "@/lib/config";
+import { REMOTE, SPEECH, STATES, STATE_ALERTS } from "@/lib/config";
 import {
   copyToClipboard,
   currentAppUrl,
@@ -25,6 +27,12 @@ import {
   remoteReceiveUrl,
   type ReceivedAlert,
 } from "@/lib/remoteAlert";
+import {
+  sharedSpeechAnnouncer,
+  speechLineFor,
+  type SpeechAnnouncer,
+} from "@/lib/speech";
+import type { StateCode } from "@/lib/types";
 import { useSessionStore } from "@/store/session";
 
 import { StateIcon } from "./StateIcon";
@@ -69,11 +77,15 @@ function AlertRow({ alert }: { alert: ReceivedAlert }) {
 
 export function RemoteReceiver({
   adapter = ntfyRemoteAlert,
+  announcer,
 }: {
   adapter?: RemoteAlertAdapter;
+  /** 테스트에서 가짜 음성 안내기를 넣는다. 기본은 앱 공용 발화기. */
+  announcer?: SpeechAnnouncer;
 }) {
   const room = useSessionStore((state) => state.receiveRoom);
   const setReceiveRoom = useSessionStore((state) => state.setReceiveRoom);
+  const speechEnabled = useSessionStore((state) => state.speechEnabled);
 
   const [connection, setConnection] = useState<Connection>("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -85,10 +97,20 @@ export function RemoteReceiver({
   const subscription = useRef<RemoteSubscription | null>(null);
   const sound = useRef<AlertSound | null>(null);
   const mutedRef = useRef(muted);
+  const speechRef = useRef<SpeechAnnouncer | null>(announcer ?? null);
+  if (speechRef.current === null) speechRef.current = sharedSpeechAnnouncer();
+  const speechEnabledRef = useRef(speechEnabled);
+  // 마지막으로 읽은 단계. 같은 단계가 반복되거나 TEST 메시지에는 말하지 않는다.
+  const spokenState = useRef<StateCode | null>(null);
 
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    speechEnabledRef.current = speechEnabled;
+    if (!speechEnabled) speechRef.current?.cancel();
+  }, [speechEnabled]);
 
   const stop = useCallback(() => {
     subscription.current?.close();
@@ -107,8 +129,10 @@ export function RemoteReceiver({
     setErrorText(null);
 
     // 사용자 클릭 안에서 오디오를 열어 둔다(iOS Safari 자동재생 정책).
+    // 음성 안내도 같은 클릭으로 잠금을 풀어야 이후 알림을 읽을 수 있다.
     sound.current ??= createAlertSound();
     void sound.current?.unlock();
+    if (speechEnabledRef.current) speechRef.current?.unlock();
 
     subscription.current?.close();
     setConnection("connecting");
@@ -123,12 +147,20 @@ export function RemoteReceiver({
         setConnection("live");
         setLatest(parsed);
         setAlerts((previous) => [parsed, ...previous].slice(0, REMOTE.maxLog));
-        if (
+        const beep =
           !mutedRef.current &&
           parsed.state !== null &&
-          REMOTE.beepStates.includes(parsed.state)
-        ) {
-          sound.current?.beep(parsed.state);
+          REMOTE.beepStates.includes(parsed.state);
+        if (beep && parsed.state) sound.current?.beep(parsed.state);
+
+        // 음성 안내: 같은 단계가 반복돼도 다시 읽지 않고, 단계가 바뀔 때만 한 번 읽는다.
+        // 음소거는 경고음과 음성 안내를 함께 끈다.
+        if (parsed.state) {
+          const line = speechLineFor(spokenState.current, parsed.state);
+          spokenState.current = parsed.state;
+          if (line && speechEnabledRef.current && !mutedRef.current) {
+            speechRef.current?.announce(line, { delayMs: beep ? SPEECH.beepGapMs : 0 });
+          }
         }
       },
       onError: (detail) => {

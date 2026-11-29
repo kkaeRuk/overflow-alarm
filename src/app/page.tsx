@@ -14,6 +14,7 @@ import { VideoCanvas } from "@/components/VideoCanvas";
 import { MOCK_SESSION } from "@/lib/config";
 import { normalizeRoomCode } from "@/lib/remoteAlert";
 import { useRemoteAlertSender } from "@/lib/useRemoteAlertSender";
+import { useSpeechAnnouncer } from "@/lib/useSpeechAnnouncer";
 import { useSessionStore } from "@/store/session";
 
 export default function Home() {
@@ -24,6 +25,7 @@ export default function Home() {
   useEffect(() => {
     useSessionStore.getState().hydrateVlm();
     useSessionStore.getState().hydrateRemote();
+    useSessionStore.getState().hydrateSpeech();
   }, []);
 
   // 수신 링크(`?receive=<방 코드>`, 예: 다른 폰에서 문자로 받은 링크)로 들어오면
@@ -38,6 +40,9 @@ export default function Home() {
 
   // 분석 화면 어느 모드에서든 판정 단계가 바뀌면 원격 알림을 보낸다.
   useRemoteAlertSender();
+
+  // 같은 순간에 한국어 음성으로도 알려 준다(수신 탭은 RemoteReceiver가 직접 읽는다).
+  useSpeechAnnouncer();
 
   // 모의 세션 재생: 1초당 한 줄씩 store에 밀어 넣는다(로그·차트 동시 갱신).
   // 배속이 2x면 타이머 간격을 절반으로 줄여 모의 시계와 영상이 함께 빨라진다.

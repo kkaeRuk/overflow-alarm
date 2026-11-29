@@ -24,6 +24,7 @@ import {
 } from "@/lib/remoteAlert";
 import { normalizeRoi } from "@/lib/roi";
 import { buildSampleFrame, sampleDuration } from "@/lib/sampleSession";
+import { loadSpeechEnabled, saveSpeechEnabled } from "@/lib/speech";
 import type {
   Caption,
   Judgement,
@@ -81,11 +82,16 @@ interface SessionState {
   embeddingError: string | null;
 
   /** 원격 알림(공기계 → 다른 폰) 설정. 브라우저 localStorage에만 저장한다. */
-  remote: RemoteSettings;
-  /** 마지막 원격 알림 전송 결과(화면 상단 바·설정 패널이 함께 보여 준다). */
+  remote: RemoteSettings;  /** 마지막 원격 알림 전송 결과(화면 상단 바·설정 패널이 함께 보여 준다). */
   remoteStatus: RemoteSendStatus;
   /** 수신 탭이 구독할 방 코드. URL의 `?receive=`에서도 채운다. */
   receiveRoom: string;
+
+  /**
+   * 상태가 바뀔 때 한국어 음성으로 알려 줄지. 기본값은 켜짐이고 브라우저 localStorage에
+   * 저장한다(시연 중 꺼 두면 새로 고쳐도 꺼진 채로 시작).
+   */
+  speechEnabled: boolean;
 
   /** 샘플 재생 위치(초). 샘플 모드의 모의 판정을 1초 간격으로 밀어 넣는 데 쓴다. */
   sampleElapsed: number;
@@ -151,6 +157,11 @@ interface SessionState {
   setRemoteStatus: (status: RemoteSendStatus) => void;
   setReceiveRoom: (room: string) => void;
 
+  /** 저장된 음성 안내 설정을 브라우저에서 한 번 읽어 온다(하이드레이션 뒤 호출). */
+  hydrateSpeech: () => void;
+  /** 음성 안내 켜고 끄기. 켜짐/꺼짐을 localStorage에 남긴다. */
+  setSpeechEnabled: (enabled: boolean) => void;
+
   /** 저장된 VLM 설정을 브라우저에서 한 번 읽어 온다(하이드레이션 뒤 호출). */
   hydrateVlm: () => void;
   updateVlm: (patch: Partial<VlmConfig>) => void;
@@ -200,6 +211,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   remote: DEFAULT_REMOTE,
   remoteStatus: IDLE_REMOTE_STATUS,
   receiveRoom: "",
+
+  speechEnabled: true,
 
   sampleElapsed: 0,
   sampleLive: false,
@@ -542,6 +555,13 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   setRemoteStatus: (status) => set({ remoteStatus: status }),
 
   setReceiveRoom: (room) => set({ receiveRoom: normalizeRoomCode(room) }),
+
+  hydrateSpeech: () => set({ speechEnabled: loadSpeechEnabled() }),
+
+  setSpeechEnabled: (enabled) => {
+    saveSpeechEnabled(enabled);
+    set({ speechEnabled: enabled });
+  },
 
   // localStorage는 브라우저에만 있으므로, 하이드레이션이 끝난 뒤 page.tsx에서 한 번 부른다.
   hydrateVlm: () => set({ vlm: loadVlmConfig() }),
