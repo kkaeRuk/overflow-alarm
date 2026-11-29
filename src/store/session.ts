@@ -186,6 +186,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         roiPreview: null,
         // 모의 세션은 모의 모드에서만 흐른다.
         mockPlaying: mode === "mock" ? state.mockPlaying : false,
+        // 모의 화면을 다시 열면 0초부터 본다(탐색 바 위치만 남고 판정이 비어 보이지 않도록).
+        mockElapsed: 0,
         // 입력이 바뀌면 이전 소스의 로그·차트는 섞이지 않도록 비운다.
         logs: [],
         riskSeries: [],

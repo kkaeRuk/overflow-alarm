@@ -138,10 +138,13 @@ describe("모의 세션 재생 (1단계 확인 항목)", () => {
     expect(state.logs).toHaveLength(1);
   });
 
-  it("영상 모드로 바꾸면 모의 재생이 멈춘다", () => {
+  it("영상 모드로 바꾸면 모의 재생이 멈추고 위치도 0초로 돌아간다", () => {
     useSessionStore.getState().playMock();
+    useSessionStore.getState().recordMockTick();
     useSessionStore.getState().setMode("sample");
+
     expect(useSessionStore.getState().mockPlaying).toBe(false);
+    expect(useSessionStore.getState().mockElapsed).toBe(0);
     expect(useSessionStore.getState().roiPreview).toBeNull();
   });
 });
