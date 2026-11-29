@@ -23,6 +23,8 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
   const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
   const sourceText = liveSourceLabel(liveSource, { hasKey, vlmError, embeddingError });
   const liveMode = mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive);
+  // 모의 데이터(모의 세션·샘플 타임라인 데모)의 확률은 만들어 낸 값이므로 단계별 %를 숨긴다.
+  const simulated = mode === "mock" || (mode === "sample" && !sampleLive);
 
   if (!latest) {
     if (compact) {
@@ -142,9 +144,11 @@ export function StateBadge({ compact = false }: { compact?: boolean }) {
             >
               <StateIcon name={s.icon} className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{s.labelKo}</span>
-              <span className="ml-auto font-mono text-[9px] font-normal opacity-80">
-                {Math.round((latest.probs[code] ?? 0) * 100)}%
-              </span>
+              {simulated ? null : (
+                <span className="ml-auto font-mono text-[9px] font-normal opacity-80">
+                  {Math.round((latest.probs[code] ?? 0) * 100)}%
+                </span>
+              )}
             </li>
           );
         })}

@@ -294,9 +294,9 @@ export function SettingsPanel() {
             </p>
             <p className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-snug text-slate-600">
               같은 키로 의미 임베딩도 호출합니다(<span className="font-mono">text-embedding-3-small</span> /{" "}
-              <span className="font-mono">text-embedding-004</span>). 상태 프로토타입 5문장은 세션에서
-              최초 1회만 임베딩해 메모리에 두고, 그 뒤로는 캡션 1문장씩만 보냅니다. 임베딩 호출만
-              실패하면 VLM state_hint로 폴백하고 화면에 그 사실을 적습니다.
+              <span className="font-mono">text-embedding-004</span>). 상태별 프로토타입 문장 3개(모두 15문장)는
+              세션에서 최초 1회만 임베딩해 상태별 평균(센트로이드)으로 메모리에 두고, 그 뒤로는 캡션
+              1문장씩만 보냅니다. 임베딩 호출만 실패하면 VLM state_hint로 폴백하고 화면에 그 사실을 적습니다.
             </p>
           </section>
 
