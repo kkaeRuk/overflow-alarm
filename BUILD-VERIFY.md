@@ -439,3 +439,59 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   `resize`·`loadedmetadata` 재측정으로 처리했지만, 폰에서 한 번 열어 보면 확실하다.
 - **포인터 드래그로 ROI 지정**: 회전 좌표 변환은 순수 함수 단위 테스트(회전 4종 왕복)로 확인했고,
   실브라우저에서는 오버레이가 영상과 겹치는지·ROI 사각형이 영상 비율대로 그려지는지까지만 확인했다.
+
+## 2026-11-29 (5차) 갱신 — 샘플 탭을 컷 전환 없는 단일 장면 3개로 재구성
+
+### 바꾼 것
+
+- `public/samples/01_preheat.mp4`(신규): 옛 `04_scorched.mp4`(3컷 편집본)의 **첫 장면만** 잘라 낸 5.5초 단일 컷.
+  편집본의 컷 전환(0.5초 크로스페이드)이 5.5초에 시작해 5.8초에 끝나므로, 다음 팬 장면이 섞이기 전에서 잘랐다.
+  (프레임 비교: 5.3초 프레임 대비 5.44/5.48/5.52초 = 0.42/0.45/0.49, 5.6초 = 15.21로 5.56초부터 다음 장면이 섞임)
+  원본은 git `6b3d959:public/samples/04_scorched.mp4`, ffmpeg `-ss 0 -t 5.5 -c:v libx264 -crf 23` 재인코딩(무음, 385,538바이트, 5.52초).
+- `public/samples/04_scorched.mp4` 삭제(앱 목록·저장소 양쪽).
+- `src/lib/config.ts`의 `SAMPLES`: `01_preheat`(S1·위험도 34·5.5초) / `02_boil`(S2·위험도 58·12.4초,
+  `mock_boiling.mp4` 재사용) / `03_overflow`(S3, 기존 그대로). `DEFAULT_SAMPLE_ID`는 `03_overflow` 유지.
+  단일 장면이라 타임라인은 클립 전체를 덮는 구간 하나(`01_preheat` 0~5.5, `02_boil` 0~12.4).
+- `src/store/session.ts`: 클립 길이가 5.5·12.4처럼 소수일 때 탐색으로 끝을 넘기면 로그 시간이 11.4처럼
+  소수로 남던 문제를 고쳐, 클립 안의 마지막 정수 초로 자른다(`ceil(duration) - 1`).
+- `VideoCanvas.tsx`: 샘플 안내 문구의 "03·04 클립"을 `SAMPLES`에서 만든 "01·02·03 클립"으로 바꿈(목록과 어긋나지 않게).
+- 테스트: `samples.test.ts`(6), `sampleSession.test.ts`(8), `store/session.test.ts`, `components/screens.test.tsx`를
+  새 목록·새 길이에 맞춰 다시 씀(옛 04_scorched 탄화 시나리오는 01_preheat 예열·02_boil 끓음 시나리오로 교체).
+- 문서: `README.md`(샘플 절·파일 목록·테스트 수), `public/samples/README.md`(파일표·샘플 표·출처·뺀 원본) 갱신.
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npm run lint` | **통과, 0 problems** |
+| `npx tsc --noEmit` | **성공**(strict) |
+| `npm test` (`vitest run`) | **214 tests passed / 15 files** |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, `out/samples/`에 `01_preheat.mp4`·`03_overflow.mp4`·`mock_boiling.mp4`만 생성(04 없음) |
+
+**main / gh-pages**
+- main: `d4ed321` feat: 샘플 탭을 컷 전환 없는 단일 장면 3개(예열·끓음·넘침)로 재구성
+- main: `6b2c40b` fix: 01_preheat.mp4를 크로스페이드가 시작되는 5.5초에서 잘라 다시 만든다
+  (첫 커밋에서 config만 5.5초로 잡고 파일은 5.8초판이 들어가 마지막 0.3초에 다음 장면 잔상이 비쳤다)
+- gh-pages: `7b7ce4b` → `8dd1bd1` deploy (Pages build `status: built`, commit `8dd1bd1`)
+
+### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=5)
+
+| 확인 | 결과 |
+|---|---|
+| 샘플 드롭다운 | `01_preheat · 예열·잔기포 — 단일 컷 5.5초(무료 스톡 첫 장면)` / `02_boil · 팔팔 끓음 — 모의 탭과 같은 12초 끓는 물 클립(파일 공유)` / `03_overflow · 넘침 직전 — 무료 스톡 클립(12초, 촬영본 전 임시)` 3개, 기본 선택 `03_overflow` |
+| `01_preheat` 재생 | 예열(잔기포) **S1**, 위험도 30~36, 캡션 "작은 냄비 바닥에서 기포가 올라오며 물이 데워지고 있습니다."가 00:00~00:05 로그에 1초 간격으로 쌓임, 탐색 바 `00:00 / 00:05` |
+| `02_boil` 재생 | 팔팔 끓음 **S2**, 위험도 54~55, 캡션 "물이 팔팔 끓으며 수면 전체에서 기포가 터지고 김이 올라옵니다.", `00:00 / 00:12` |
+| `03_overflow` 재생 | 12초 클립이 그대로 재생되고 모의 판정은 쌓이지 않음(타임라인 없음, 기존과 같음) |
+| 안내 문구 | "지금 들어 있는 01·02·03 클립은 …" 로 바뀜 |
+| 배포본 파일 | `curl`로 받은 `samples/01_preheat.mp4` = 로컬 파일과 md5 `381c0bc0…` 동일, 385,538바이트, 브라우저 미디어 문서에서 `duration 5.52초 · 1280×720` |
+| 스크린샷 | `downloads/overflow-alarm-shots/2026-11-29-samples-3/` (01 `01_preheat` S1·드롭다운, 02 `02_boil` S2) |
+
+### 확인하지 못한 것 / 주의
+
+- **브라우저 캐시**: 확인에 쓴 Chrome이 직전 배포(5.8초판) `01_preheat.mp4`를 캐시하고 있어, 끝까지 재생하면
+  재생 위치가 5.7초에서 멈추고 마지막에 다음 장면 잔상이 보였다. 배포본 자체는 5.52초·마지막 프레임이
+  같은 장면(5.3초 프레임과 FrameDiff 1.0)임을 파일로 확인했고, 캐시가 만료되면 사라진다(캐시 무효화 쿼리로
+  직접 받은 파일의 duration도 5.52초).
+- `03_overflow`는 사용자 요청대로 기존 항목을 그대로 두어 타임라인이 없다(타임라인 데모에서 판정이 쌓이지 않음).
+  필요하면 `S3 · 위험도 88` 한 구간을 붙이면 된다.
+- 스톡 클립이라 `01_preheat`의 장면은 "물이 데워지는 작은 냄비"이고, 캡션·위험도는 모의값이다(촬영본 전 임시).
