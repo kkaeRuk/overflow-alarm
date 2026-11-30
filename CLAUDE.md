@@ -61,6 +61,13 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
   본다. 화면의 `기준 다시 잡기` 버튼과 작은 썸네일(`VideoCanvas`), `resetBaseline()`·`onBaseline`이 기준을 새로
   잡고, 첫 응답이 `pot_present=false`면 첫 `true` 프레임으로 한 번 다시 잡는다. 기준 비교 중일 때만
   `applyBaselineS4Guard`(연기 없음 + 바닥 정상인 S4 → S2)를 적용한다. 기준이 없으면 예전처럼 한 장 판정.
+- 추가(2026-12-01): **임베딩 S4 오분류 차단·기준 비교 캡션 금지·수신 판정 출처**. ① VLM이 `smoke.present=false`·
+  `potBottom="normal"`·`state≠S4`로 적은 응답에서는 `classifyCaption`의 `exclude`로 S4를 후보에서 빼고 남은
+  상태로 다시 판정한다(`livePipeline.ungroundedS4`). 연기·바닥 검어짐이 있으면 그대로 S4. ② `VLM_PROMPT`는
+  캡션에 기준 프레임과 견주는 말(`기준과 비슷하다`·`기준 대비`·`변화 없음`)을 쓰지 않게 하고, 액체 종류와 기포·
+  거품·수증기·연기·바닥 상태를 항상 적게 한다. ③ `PROTOTYPES` S0 문장이 물뿐 아니라 크림·국물 같은 액체를
+  덮는다. ④ 원격 알림 첫 줄에 선택 토큰 `판정 VLM + 임베딩`/`판정 VLM`/`판정 휴리스틱`을 붙이고(모의 판정은
+  생략), 수신 탭이 `판정 출처` 배지로 보여 준다(`ReceivedAlert.judgeSource`, 옛 본문은 배지 없음).
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도
@@ -70,7 +77,7 @@ src/app/page.tsx          단일 화면 (좌:우 = 3:2)
 src/app/layout.tsx        메타데이터·전역 스타일
 src/components/           TopBar, ModeSwitch, VideoCanvas, StateBadge, RiskChart,
                           CaptionLog, SettingsPanel, StateIcon, RemoteAlertBar, RemoteReceiver
-src/lib/remoteAlert.ts    방 코드·수신 링크·localStorage 설정, 단계 변경 감지, 본문 형식/파싱
+src/lib/remoteAlert.ts    방 코드·수신 링크·localStorage 설정, 단계 변경 감지, 본문 형식/파싱(판정 출처 포함)
 src/lib/adapters/remoteAlert.ts  ntfy.sh 게시(POST)·구독(SSE) 실제 구현 + 테스트용 mock
 src/lib/useRemoteAlertSender.ts  판정 단계가 바뀔 때 원격 알림을 보내는 훅
 src/lib/alertSound.ts     수신 경고음(Web Audio, iOS 클릭 잠금 해제)
