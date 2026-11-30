@@ -650,8 +650,8 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   다시 만들려면 `pip install edge-tts` 후 `bash scripts/generate-speech.sh`(스크립트도 저장소에 포함).
 - `src/lib/speech.ts`: `Audio` 재생을 기본으로. mp3가 없는 문구·`play()` 거부·`Audio` 미지원(jsdom)이면
   `speechSynthesis`로 폴백. 같은 `Audio` 요소를 계속 써서(문장마다 새 요소를 만들지 않음) iOS에서
-  한 번의 사용자 클릭으로 열린 잠금이 유지되게 했다. `unlock()`은 `enabled.mp3`를 볼륨 0으로 짧게
-  재생했다 멈춘다. 새 문장 전에는 `pause()` + `currentTime=0`과 `speechSynthesis.cancel()`을 함께 한다.
+  한 번의 사용자 클릭으로 열린 잠금이 유지되게 했다. `unlock()`은 `enabled.mp3`를 볼륨 0 + `muted`로
+  짧게 재생했다 멈춘다(iOS Safari는 `volume` 설정을 무시해서 `muted`를 함께 건다). 새 문장 전에는 `pause()` + `currentTime=0`과 `speechSynthesis.cancel()`을 함께 한다.
   `speechAudioPath()`(문구→경로), `isAudioSupported()`·`isVoiceSupported()` 추가.
 - `src/components/SettingsPanel.tsx`: 안내 문구를 "미리 녹음한 한국어 안내 음성(재생 실패 시 브라우저 음성)"
   으로 수정, 지원 판정을 `isVoiceSupported()`로 변경.
@@ -670,8 +670,8 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
 | mp3 파일 검사 | 7개 모두 `MPEG ADTS, layer III, 48 kbps, 24 kHz, mono` · 2.64~6.00초 · 0바이트 없음 |
 
 **main / gh-pages**
-- main: `d8d8679` feat: 상태 안내 음성을 미리 만든 자연스러운 여성 아나운서 mp3로 교체
-- gh-pages: `51d0ec3` deploy: 자연스러운 여성 아나운서 mp3 음성 안내 (Pages build `built`, 20.3초)
+- main: `a10164b` (음성 교체 `d8d8679` + iOS `muted` 보정 `a10164b`)
+- gh-pages: `1e1fca6` deploy: iOS 무음 unlock(muted) 보정 포함 (Pages build `built`, 30.6초)
 
 ### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=12)
 
