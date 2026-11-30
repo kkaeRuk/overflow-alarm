@@ -4,6 +4,8 @@
 // 받은 캡션은 의미 임베딩으로 5개 상태 프로토타입과 비교해 최종 판정(상태·위험도·확률)을 만든다.
 //   · 임베딩 호출이 실패하면 그 응답에 한해 VLM state_hint로 안전 폴백한다.
 //   · VLM 호출이 실패하면 휴리스틱 결과가 그대로 흐르고, 오류는 작은 상태 표시로만 남긴다.
+// 2026-12-01: 조리 시작의 첫 프레임을 기준(baseline)으로 잡아 현재 프레임과 함께 두 장으로 보낸다.
+// 바닥에 원래 있던 그을음·검은 코팅을 탄화(S4)로 오탐하던 문제를 막기 위해서다.
 
 import { HEURISTIC, NO_POT_TEXT, VLM } from "./config";
 import {
@@ -17,7 +19,7 @@ import {
   toEmbeddingConfig,
   type EmbeddingConfig,
 } from "./embeddingClient";
-import { HeuristicAnalyzer, type LiveAnalysis } from "./liveAnalyzer";
+import { HeuristicAnalyzer, probsFromState, type LiveAnalysis } from "./liveAnalyzer";
 import { noPotCaption, noPotProbs } from "./potState";
 import type { SampledFrame } from "./frame";
 import type { LiveSource, SessionLog } from "./types";
@@ -60,8 +62,20 @@ export interface LivePipelineOptions {
    */
   getVideoSeconds?: () => number | null;
   now?: () => number;
-  /** 테스트에서 갈아 끼우기 위한 VLM 호출자. */
-  request?: (config: VlmConfig, dataUrl: string) => Promise<VlmJudgement>;
+  /**
+   * 테스트에서 갈아 끼우기 위한 VLM 호출자.
+   * 세 번째 인자는 기준 프레임 dataUrl이다(기준이 없거나 현재 프레임과 같으면 null).
+   */
+  request?: (
+    config: VlmConfig,
+    dataUrl: string,
+    baselineDataUrl?: string | null,
+  ) => Promise<VlmJudgement>;
+  /**
+   * 기준 프레임이 잡히거나 지워질 때(화면의 작은 미리보기용).
+   * 큰 dataUrl이므로 store가 아니라 컴포넌트 상태에만 둔다.
+   */
+  onBaseline?: (dataUrl: string | null) => void;
   /** 테스트에서 갈아 끼우기 위한 임베딩 호출자. */
   requestEmbedding?: EmbeddingRequester;
   intervalMs?: number;
@@ -78,7 +92,11 @@ export class LivePipeline {
   /** 상태 프로토타입 임베딩은 세션에서 최초 1회만 호출한다. */
   private readonly prototypes: PrototypeEmbeddingCache;
   private readonly now: () => number;
-  private readonly request: (config: VlmConfig, dataUrl: string) => Promise<VlmJudgement>;
+  private readonly request: (
+    config: VlmConfig,
+    dataUrl: string,
+    baselineDataUrl?: string | null,
+  ) => Promise<VlmJudgement>;
   private readonly requestEmbedding: EmbeddingRequester;
   private readonly intervalMs: number;
   private readonly vlmIntervalMs: number;
@@ -95,12 +113,24 @@ export class LivePipeline {
    */
   private lastPotPresent: boolean | null = null;
   private lastNoPotCaption: { ko: string; en: string } | null = null;
+  /**
+   * 조리 시작의 정상 상태 프레임(ROI 크롭 dataUrl). VLM에 현재 프레임과 함께 두 장으로 보내
+   * 바닥에 원래 있던 그을음·검은 코팅을 탄화(S4)로 오탐하지 않게 한다.
+   */
+  private baselineDataUrl: string | null = null;
+  /**
+   * 기준 프레임이 VLM의 `pot_present=true` 확인 전에 잡혔는지.
+   * 냄비를 올리기 전에 카메라를 맞추면 엉뚱한 장면이 기준이 되므로, 첫 `true` 응답 프레임으로
+   * 한 번만 다시 잡는다.
+   */
+  private baselinePending = false;
 
   constructor(private readonly options: LivePipelineOptions) {
     this.now = options.now ?? (() => Date.now());
     this.request =
       options.request ??
-      ((config, dataUrl) => requestVlm(config, dataUrl, { timeoutMs: VLM.timeoutMs }));
+      ((config, dataUrl, baselineDataUrl) =>
+        requestVlm(config, dataUrl, { timeoutMs: VLM.timeoutMs, baselineDataUrl }));
     this.requestEmbedding =
       options.requestEmbedding ??
       ((config, texts) => requestEmbeddings(config, texts));
@@ -126,6 +156,11 @@ export class LivePipeline {
     }
   }
 
+  /** 지금 비교에 쓰는 기준 프레임(아직 없으면 null). */
+  get baseline(): string | null {
+    return this.baselineDataUrl;
+  }
+
   /** 분석기를 처음 상태로 되돌린다(모드를 바꿀 때). */
   reset() {
     this.analyzer.reset();
@@ -134,6 +169,23 @@ export class LivePipeline {
     this.lastPotPresent = null;
     this.lastNoPotCaption = null;
     this.prototypes.clear();
+    this.clearBaseline();
+  }
+
+  /**
+   * 사용자가 `기준 다시 잡기`를 눌렀을 때: 기준을 비우고 다음 프레임으로 새로 잡는다.
+   * 냄비를 바꿨거나 화면을 옮겼을 때 한 번 누르면 그 화면이 새 정상 기준이 된다.
+   */
+  resetBaseline() {
+    this.clearBaseline();
+    // 다음 틱에서 새 기준으로 바로 VLM 비교가 돌도록 호출 간격을 되돌린다.
+    this.lastVlmAt = null;
+  }
+
+  private clearBaseline() {
+    this.baselineDataUrl = null;
+    this.baselinePending = false;
+    this.options.onBaseline?.(null);
   }
 
   /**
@@ -141,6 +193,7 @@ export class LivePipeline {
    * 세션 시계는 그대로 두어 차트의 x축이 거꾸로 가지 않게 한다.
    * 직전 프레임과의 차분·히스테리시스 래치를 초기화해, 위치를 건너뛴 순간의
    * 큰 프레임 차이가 '넘침 위험'으로 오탐되지 않게 한다.
+   * 기준 프레임은 그대로 둔다(같은 영상 안을 오가는 것이므로). 다른 장면이면 `기준 다시 잡기`.
    */
   resetAnalyzer() {
     this.analyzer.reset();
@@ -157,6 +210,13 @@ export class LivePipeline {
     if (this.stopped) return;
     const frame = this.options.getFrame();
     if (!frame) return;
+
+    // 실시간 분석을 시작한 첫 프레임을 '조리 시작 정상 상태' 기준으로 잡아 둔다.
+    if (this.baselineDataUrl === null) {
+      this.baselineDataUrl = frame.dataUrl;
+      this.baselinePending = true;
+      this.options.onBaseline?.(this.baselineDataUrl);
+    }
 
     const now = this.now();
     const t = this.currentSeconds(now);
@@ -178,7 +238,9 @@ export class LivePipeline {
     this.vlmInFlight = true;
     this.lastVlmAt = now;
     const startedAt = this.now();
-    void this.runVlm(config, frame.dataUrl, heuristic, t, startedAt);
+    // 현재 프레임이 기준과 같으면 비교할 것이 없으므로 한 장으로 보낸다(첫 틱).
+    const baseline = this.baselineDataUrl === frame.dataUrl ? null : this.baselineDataUrl;
+    void this.runVlm(config, frame.dataUrl, baseline, heuristic, t, startedAt);
   }
 
   /** t축: 영상 재생 위치를 주면 그 값을, 아니면 파이프라인 시작 후 흐른 초를 쓴다. */
@@ -194,12 +256,30 @@ export class LivePipeline {
   private async runVlm(
     config: VlmConfig,
     dataUrl: string,
+    baselineDataUrl: string | null,
     heuristic: LiveAnalysis,
     t: number,
     startedAt: number,
   ): Promise<void> {
+    // 기준 비교 중이면 S4의 근거가 스스로 어긋난 응답을 한 단계 낮춘다.
+    const finalize = (analysis: LiveAnalysis): LiveAnalysis =>
+      baselineDataUrl ? applyBaselineS4Guard(analysis) : analysis;
+    const emit = (
+      analysis: LiveAnalysis,
+      source: "vlm" | "vlm+embedding",
+      error: string | null,
+    ) => {
+      this.options.onEntry({
+        t,
+        analysis,
+        source,
+        latencyMs: Math.round(this.now() - startedAt),
+        error,
+      });
+    };
+
     try {
-      const judgement = await this.request(config, dataUrl);
+      const judgement = await this.request(config, dataUrl, baselineDataUrl);
       if (this.stopped) return;
       this.options.onVlmError?.(null);
 
@@ -210,26 +290,26 @@ export class LivePipeline {
       // VLM이 ROI에서 조리 용기를 찾지 못했으면(pot_present=false) 5단계·임베딩 판정을 돌리지 않고
       // 미탐지 한 건만 남긴다. VLM이 실제로 본 장면 문장은 캡션 로그에 그대로 보인다.
       if (judgement.potPresent === false) {
+        // 시작 프레임이 냄비 화면이 아니었다: 기준을 아직 확정하지 않고 미뤄 둔다.
+        // 다음 pot_present=true 프레임을 기준으로 삼는다(카메라를 맞추기 전에 잡힌 장면이 굳지 않게).
+        this.baselinePending = true;
         this.options.onEmbeddingError?.(null);
-        this.options.onEntry({
-          t,
-          analysis: mergeNoPot(judgement, heuristic),
-          source: "vlm",
-          latencyMs: Math.round(this.now() - startedAt),
-          error: null,
-        });
+        emit(mergeNoPot(judgement, heuristic), "vlm", null);
         return;
+      }
+
+      // 처음 냄비를 확인한 프레임으로 기준을 한 번 다시 잡는다(위에서 비웠거나, 첫 응답이 true일 때).
+      if (this.baselinePending) {
+        this.baselinePending = false;
+        if (this.baselineDataUrl !== dataUrl) {
+          this.baselineDataUrl = dataUrl;
+          this.options.onBaseline?.(dataUrl);
+        }
       }
 
       const embeddingConfig = this.options.getEmbedding?.() ?? null;
       if (!embeddingConfig) {
-        this.options.onEntry({
-          t,
-          analysis: mergeVlm(judgement, heuristic),
-          source: "vlm",
-          latencyMs: Math.round(this.now() - startedAt),
-          error: null,
-        });
+        emit(finalize(mergeVlm(judgement, heuristic)), "vlm", null);
         return;
       }
 
@@ -237,25 +317,13 @@ export class LivePipeline {
         const classified = await this.classify(judgement, embeddingConfig);
         if (this.stopped) return;
         this.options.onEmbeddingError?.(null);
-        this.options.onEntry({
-          t,
-          analysis: mergeEmbedding(judgement, heuristic, classified),
-          source: "vlm+embedding",
-          latencyMs: Math.round(this.now() - startedAt),
-          error: null,
-        });
+        emit(finalize(mergeEmbedding(judgement, heuristic, classified)), "vlm+embedding", null);
       } catch (error: unknown) {
         if (this.stopped) return;
         // 임베딩만 실패한 경우: 같은 응답의 VLM state_hint로 안전 폴백한다.
         const message = messageOf(error);
         this.options.onEmbeddingError?.(message);
-        this.options.onEntry({
-          t,
-          analysis: mergeVlm(judgement, heuristic),
-          source: "vlm",
-          latencyMs: Math.round(this.now() - startedAt),
-          error: message,
-        });
+        emit(finalize(mergeVlm(judgement, heuristic)), "vlm", message);
       }
     } catch (error: unknown) {
       if (this.stopped) return;
@@ -282,6 +350,29 @@ export class LivePipeline {
     }
     return classifyCaption(captionVector, prototypes, { hint: judgement.state });
   }
+}
+
+/**
+ * 기준 프레임과 비교 중인데 VLM이 S4(탄화)라고 하면서 스스로 적은 근거가 S4를 뒷받침하지 않는
+ * 경우(연기 없음 + 냄비 바닥 정상)를 한 단계 낮춘다. 바닥에 원래 그을음이 있는 냄비를 비추면
+ * 모델이 첫 프레임만 보고 S4라고 적는 일이 있어, 그런 모순된 응답을 화면 경보로 올리지 않는다.
+ * 기준 프레임 없이(한 장 판정) 쓰면 진짜 탄화까지 놓칠 수 있으므로 두 장 비교일 때만 적용한다.
+ * 연기가 보이거나 바닥이 검어졌다고 적혔다면(S4의 정상 근거) 그대로 둔다.
+ */
+export function applyBaselineS4Guard(analysis: LiveAnalysis): LiveAnalysis {
+  if (analysis.state !== "S4" || analysis.potPresent === false) return analysis;
+  if (analysis.evidence.smoke.present) return analysis;
+  if (analysis.evidence.potBottom !== "normal") return analysis;
+
+  const confidence = Math.min(analysis.confidence, 0.8);
+  return {
+    ...analysis,
+    state: "S2",
+    risk: Math.min(analysis.risk, 70),
+    confidence,
+    probs: probsFromState("S2", confidence),
+    basis: `${analysis.basis} · 기준 대비 새 탄화 근거가 없어(연기 없음·바닥 정상) S4를 S2로 낮춤`,
+  };
 }
 
 /** VLM 판정에 이번 프레임의 측정 지표를 붙인다(지표는 휴리스틱이 실제로 잰 값). */

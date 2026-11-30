@@ -54,6 +54,13 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
   localStorage `overflow-alarm:speech`), 설정 패널의 같은 토글·`음성 테스트`. S1~S4 문구는
   `config.ts`의 `SPEECH`에만 있고, S0·미탐지는 무음(위험→S0 복귀만 한 마디). 탐색 중 연속 발화 방지
   (0.7초 settle, 5초 최소 간격, S3·S4 예외), 새 발화 전 `cancel()`. 수신 탭도 같은 문구를 읽는다.
+- 추가(2026-12-01): **기준 프레임(조리 시작 정상 상태) 비교**로 탄화(S4) 오탐을 막는다. 실시간 분석을
+  시작하면 첫 ROI 프레임을 `LivePipeline`의 기준으로 잡아 두고, VLM에 현재 프레임과 **두 장**으로 보낸다
+  (Image 1 = 기준, Image 2 = 현재). `VLM_PROMPT`가 "기준에 이미 있던 그을음·코팅·무쇠는 탄화가 아니고, S4는
+  기준 대비 물이 졸아 드러남 + 새 검은 변화/연기가 함께 있을 때만"이라고 밝히며, `pot_present`는 현재 프레임만
+  본다. 화면의 `기준 다시 잡기` 버튼과 작은 썸네일(`VideoCanvas`), `resetBaseline()`·`onBaseline`이 기준을 새로
+  잡고, 첫 응답이 `pot_present=false`면 첫 `true` 프레임으로 한 번 다시 잡는다. 기준 비교 중일 때만
+  `applyBaselineS4Guard`(연기 없음 + 바닥 정상인 S4 → S2)를 적용한다. 기준이 없으면 예전처럼 한 장 판정.
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도

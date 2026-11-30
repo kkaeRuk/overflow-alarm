@@ -69,6 +69,73 @@ describe("요청 만들기", () => {
   });
 });
 
+describe("기준 프레임과 두 장 비교", () => {
+  const BASELINE = "data:image/jpeg;base64,QkFTRQ==";
+
+  it("프롬프트가 Image 1(기준)·Image 2(현재)와 탄화 판정 규칙을 밝힌다", () => {
+    expect(VLM_PROMPT).toContain("Image 1");
+    expect(VLM_PROMPT).toContain("Image 2");
+    expect(VLM_PROMPT).toContain("기준 프레임");
+    expect(VLM_PROMPT).toContain("현재 프레임");
+    // 이미 있던 그을음·검은 코팅·무쇠는 탄화가 아니라는 규칙
+    for (const word of ["그을음", "코팅", "무쇠"]) {
+      expect(VLM_PROMPT).toContain(word);
+    }
+    // S4는 "물이 졸아 없어짐 + 새 검은 변화/연기"를 모두 만족할 때만
+    expect(VLM_PROMPT).toContain("S4(탄화 위험)는 두 가지를 모두 만족할 때만");
+    expect(VLM_PROMPT).toContain("smoke.present=true");
+    // pot_present는 현재 프레임만 보고 판단한다.
+    expect(VLM_PROMPT).toContain("pot_present는 Image 2(현재 프레임)만 보고");
+  });
+
+  it("OpenAI 요청은 기준 프레임을 Image 1로 먼저 넣는다", () => {
+    const body = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL, BASELINE).body);
+    const content = body.messages[1].content as Array<Record<string, unknown>>;
+    const images = content.filter((part) => part.type === "image_url");
+    expect(images).toHaveLength(2);
+    expect((images[0].image_url as Record<string, unknown>).url).toBe(BASELINE);
+    expect((images[1].image_url as Record<string, unknown>).url).toBe(DATA_URL);
+    // 이미지 앞에 무엇인지 밝히는 라벨이 붙는다.
+    const texts = content.filter((part) => part.type === "text").map((part) => String(part.text));
+    expect(texts.join(" ")).toContain("Image 1 — 기준 프레임");
+    expect(texts.join(" ")).toContain("Image 2 — 현재 프레임");
+    expect(texts[0]).toContain("두 장을 비교");
+  });
+
+  it("기준 프레임이 없거나 빈 값이면 지금처럼 한 장만 보낸다", () => {
+    for (const baseline of [undefined, null, "  "]) {
+      const body = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL, baseline).body);
+      const content = body.messages[1].content as Array<Record<string, unknown>>;
+      expect(content.filter((part) => part.type === "image_url")).toHaveLength(1);
+      expect(content[1]).toEqual({ type: "image_url", image_url: { url: DATA_URL, detail: "low" } });
+    }
+  });
+
+  it("Gemini 요청도 기준 프레임을 먼저, 현재 프레임을 다음에 넣는다", () => {
+    const body = JSON.parse(buildGeminiRequest(GEMINI, DATA_URL, BASELINE).body);
+    const parts = body.contents[0].parts as Array<Record<string, unknown>>;
+    const images = parts.filter((part) => part.inline_data);
+    expect(images).toHaveLength(2);
+    expect((images[0].inline_data as Record<string, unknown>).data).toBe("QkFTRQ==");
+    expect((images[1].inline_data as Record<string, unknown>).data).toBe("QUJD");
+    expect(parts[0].text).toContain("S0~S4");
+  });
+
+  it("requestVlm에 기준 프레임을 주면 두 장이 본문에 들어간다", async () => {
+    const fetchImpl = vi.fn(async () =>
+      fakeResponse({ choices: [{ message: { content: JSON_REPLY } }] }),
+    ) as unknown as typeof fetch;
+
+    await requestVlm(OPENAI, DATA_URL, { fetchImpl, baselineDataUrl: BASELINE });
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
+    const body = JSON.parse(String(init.body));
+    const images = (body.messages[1].content as Array<Record<string, unknown>>).filter(
+      (part) => part.type === "image_url",
+    );
+    expect(images).toHaveLength(2);
+  });
+});
+
 describe("응답 해석", () => {
   it("JSON을 상태·위험도·캡션·근거로 바꾼다", () => {
     const judgement = parseVlmJudgement(JSON_REPLY);

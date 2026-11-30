@@ -150,6 +150,9 @@ export function VideoCanvas() {
   const [playbackRate, setPlaybackRate] = useState<number>(PLAYBACK.speeds[0]);
   const [webcamStatus, setWebcamStatus] = useState<WebcamStatus>("idle");
   const [webcamAttempt, setWebcamAttempt] = useState(0);
+  // 파이프라인이 잡은 기준 프레임(조리 시작 정상 상태)의 작은 미리보기. store에는 두지 않는다.
+  // 소스(모드·파일·샘플·카메라 시도)가 바뀌면 저절로 사라지도록 키를 함께 보관한다.
+  const [baseline, setBaseline] = useState<{ key: string; dataUrl: string | null } | null>(null);
   // 휴대폰에서는 후면 카메라를 기본으로 열고, 필요하면 버튼으로 전면과 바꾼다.
   const [facing, setFacing] = useState<"environment" | "user">("environment");
 
@@ -184,12 +187,17 @@ export function VideoCanvas() {
           : false;
   const hasKey = vlm.provider !== "none" && vlm.apiKey.trim() !== "";
   const sourceText = liveSourceLabel(liveSource, { hasKey, vlmError, embeddingError });
+  // 실시간 분석 화면(웹캠·파일·샘플 실시간)에서만 기준 프레임 조작을 보여 준다.
+  const liveModeUi = mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive);
 
   // 안내 문구는 "어느 소스에 대한 안내인지"와 함께 보관한다.
   // 소스가 바뀌면 저절로 사라지므로 초기화용 effect가 필요 없다.
   const sourceKey = `${mode}|${mode === "sample" ? sampleId : mode === "file" ? (file?.name ?? "") : ""}|${webcamAttempt}`;
   const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
   const message = notice && notice.key === sourceKey ? notice.text : null;
+  // 기준 프레임 미리보기도 "어느 소스에서 잡은 것인지"와 함께 보관한다.
+  const baselineKey = `${sourceKey}|${liveRunning ? "live" : "idle"}`;
+  const baselinePreview = baseline && baseline.key === baselineKey ? baseline.dataUrl : null;
   const showNotice = useCallback(
     (text: string) => setNotice({ key: sourceKey, text }),
     [sourceKey],
@@ -489,6 +497,7 @@ export function VideoCanvas() {
       },
       onVlmError: (message) => useSessionStore.getState().setVlmError(message),
       onEmbeddingError: (message) => useSessionStore.getState().setEmbeddingError(message),
+      onBaseline: (dataUrl) => setBaseline({ key: baselineKey, dataUrl }),
     });
     pipelineRef.current = pipeline;
     pipeline.start();
@@ -496,7 +505,7 @@ export function VideoCanvas() {
       pipeline.stop();
       if (pipelineRef.current === pipeline) pipelineRef.current = null;
     };
-  }, [liveRunning, mode]);
+  }, [liveRunning, mode, baselineKey]);
 
   // 샘플 모드(타임라인 데모): 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
   // 타임라인이 있는 클립(01_preheat·02_boil)에서만 값이 생기고, 나머지는 재생만 한다.
@@ -693,8 +702,19 @@ export function VideoCanvas() {
     video.currentTime = 0;
     setCurrentTime(0);
     pipelineRef.current?.resetAnalyzer();
+    // 처음부터 다시 보는 영상은 첫 화면을 기준으로 다시 잡는다.
+    pipelineRef.current?.resetBaseline();
     latestFrameRef.current = null;
     void playVideo(video);
+  };
+
+  /**
+   * `기준 다시 잡기`: 지금 화면을 '조리 시작 정상 상태'로 다시 잡는다.
+   * 냄비를 바꿨거나 카메라 위치를 옮겼을 때 한 번 누르면, 그다음부터는 새 기준과 비교한다.
+   */
+  const resetBaseline = () => {
+    setBaseline(null);
+    pipelineRef.current?.resetBaseline();
   };
 
   const modeLabel =
@@ -1025,6 +1045,33 @@ export function VideoCanvas() {
         ) : null}
       </div>
 
+      {/* 기준 프레임: 바닥에 원래 있던 그을음을 탄화로 오탐하지 않도록, 조리 시작 화면과 지금 화면을 비교한다 */}
+      {liveModeUi ? (
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            기준 프레임
+          </span>
+          {baselinePreview ? (
+            // eslint-disable-next-line @next/next/no-img-element -- 기준 프레임은 canvas data URL이라 next/image 최적화 대상이 아니다.
+            <img
+              src={baselinePreview}
+              alt="기준 프레임 미리보기"
+              className="h-8 w-12 rounded border border-slate-300 object-cover"
+            />
+          ) : (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+              {liveRunning ? "잡는 중…" : "아직 없음"}
+            </span>
+          )}
+          <button type="button" className="btn" onClick={resetBaseline} disabled={!liveRunning}>
+            기준 다시 잡기
+          </button>
+          <span className="text-[10px] leading-snug text-slate-400">
+            {baselinePreview ? "이 화면이 정상 기준입니다" : "첫 화면을 정상 기준으로 잡습니다"}
+          </span>
+        </div>
+      ) : null}
+
       {/* 재생 위치·배속: 모의 세션과 샘플·파일 영상을 앞뒤로 빨리 감아 원하는 구간을 바로 본다 */}
       {mode === "mock" || mode === "sample" || mode === "file" ? (
         <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
@@ -1192,6 +1239,9 @@ export function VideoCanvas() {
       </div>
 
       <p className="mt-2 text-[10px] leading-snug text-slate-400">{HELP_TEXT.roi}</p>
+      {liveModeUi ? (
+        <p className="mt-1 text-[10px] leading-snug text-slate-400">{HELP_TEXT.baseline}</p>
+      ) : null}
       {mode === "webcam" ? (
         <p className="mt-1 text-[10px] leading-snug text-amber-700">{HELP_TEXT.webcamSecure}</p>
       ) : null}

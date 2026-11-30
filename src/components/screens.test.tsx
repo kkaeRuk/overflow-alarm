@@ -535,6 +535,29 @@ describe("판정 출처와 임베딩 근거", () => {
   });
 });
 
+describe("기준 프레임 다시 잡기", () => {
+  it("실시간 분석 화면(파일 모드)에 기준 다시 잡기 버튼이 있다", () => {
+    useSessionStore.getState().setMode("file");
+    const { container } = render(<Home />);
+
+    expect(screen.getByRole("button", { name: "기준 다시 잡기" })).toBeTruthy();
+    expect(container.textContent).toContain("기준 프레임");
+    // 재생 전에는 잡을 프레임이 없으므로 안내만 둔다.
+    expect(container.textContent).toContain("아직 없음");
+  });
+
+  it("웹캠 모드에도 있다", () => {
+    useSessionStore.getState().setMode("webcam");
+    render(<Home />);
+    expect(screen.getByRole("button", { name: "기준 다시 잡기" })).toBeTruthy();
+  });
+
+  it("모의·타임라인 데모 화면에는 두지 않는다", () => {
+    render(<Home />);
+    expect(screen.queryByRole("button", { name: "기준 다시 잡기" })).toBeNull();
+  });
+});
+
 describe("화면 골격", () => {
   it("제목·모드 전환·모의 세션 안내·ROI 영역이 한 화면에 있다", () => {
     const { container } = render(<Home />);

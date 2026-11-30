@@ -68,9 +68,53 @@ export const VLM_PROMPT = [
   "caption_ko에 '안전하다', '위험하다' 같은 판단이나 상태 이름(S0~S4)을 쓰지 않는다. 보이는 것만 1~2문장으로 쓴다.",
   "흰 수증기와 회색·검은 연기를 구분해 적는다. 연기로 보이면 smoke.present를 true로 둔다.",
   "물이 졸아 냄비 바닥이 드러났는지 또는 바닥이 검게 변했는지 반드시 확인해 적는다.",
+  // 2026-12-01 사용자 피드백: 바닥에 이미 그을음이 있는 냄비를 비추면 첫 프레임만 보고 곧바로
+  // S4("바닥이 검게 탄화되었습니다")로 오탐이 났다. 그래서 조리 시작의 정상 상태(기준 프레임)를
+  // 함께 보내고, '기준에 없던 변화'만 탄화로 보게 한다.
+  "이미지가 두 장이면 Image 1은 조리 시작 시점의 기준 프레임(아직 정상인 상태), Image 2는 지금 프레임이다. 두 장을 나란히 비교해 판정한다.",
+  "Image 1(기준)에 이미 있던 그을음·검은 코팅·무쇠 팬의 검은 색·변색·얼룩은 원래 그런 것이므로 탄화로 보지 않는다. Image 2의 바닥이 Image 1과 비슷하게 어둡다면 potBottom은 normal로 적는다.",
+  "S4(탄화 위험)는 두 가지를 모두 만족할 때만 판정한다: (1) Image 1에 비해 액체가 졸아 없어졌거나 냄비 바닥이 드러났다, (2) Image 1에 없던 새로운 검은 변화(탄 자국)나 연기가 나타났다(smoke.present=true).",
+  "액체·기포가 남아 있거나, 바닥이 기준 프레임과 같은 정도로 어두울 뿐 새로 검어지지 않았고 연기도 없으면 S4가 아니다. 그때는 끓는 정도에 맞춰 S0~S3 중 하나로 판정한다.",
+  "이미지가 한 장이면 그 한 장만 본다. 그래도 바닥이 처음부터 검은 코팅·무쇠·그을음으로 보이면, 연기나 물이 졸아 드러난 자국이 없는 한 S4로 단정하지 않는다.",
+  "pot_present는 Image 2(현재 프레임)만 보고 판단한다. Image 1은 비교용이며, Image 1에 냄비가 있어도 Image 2에 없으면 false다.",
+  "caption_ko에는 바닥이 '기준과 비슷하다'인지 '기준보다 더 검어졌다'인지 구분해 적는다. 기준 프레임이 없으면 보이는 것만 적는다.",
 ].join("\n");
 
-export function buildOpenAiRequest(config: VlmConfig, dataUrl: string) {
+/** 두 장을 보낼 때 붙이는 안내 문장(제공자 공통). */
+const TWO_IMAGE_INTRO =
+  "Image 1은 기준 프레임(조리 시작 정상 상태), Image 2는 현재 프레임입니다. 두 장을 비교해 JSON으로 답해 주세요.";
+const SINGLE_IMAGE_INTRO = "이 ROI 크롭을 판정해 JSON으로 답해 주세요.";
+const BASELINE_LABEL = "Image 1 — 기준 프레임(조리 시작 정상 상태):";
+const CURRENT_LABEL = "Image 2 — 현재 프레임:";
+
+function imageBase64(dataUrl: string): string {
+  return dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+}
+
+/**
+ * OpenAI chat/completions 요청 본문.
+ * `baselineDataUrl`을 주면 기준 프레임(Image 1)과 현재 프레임(Image 2)을 함께 보내고,
+ * 없으면 지금까지처럼 한 장만 보낸다(하위 호환).
+ */
+export function buildOpenAiRequest(
+  config: VlmConfig,
+  dataUrl: string,
+  baselineDataUrl?: string | null,
+) {
+  const baseline = baselineDataUrl?.trim() ? baselineDataUrl : null;
+  const content = baseline
+    ? [
+        { type: "text", text: TWO_IMAGE_INTRO },
+        { type: "text", text: BASELINE_LABEL },
+        { type: "image_url", image_url: { url: baseline, detail: "low" } },
+        { type: "text", text: CURRENT_LABEL },
+        { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+      ]
+    : [
+        { type: "text", text: SINGLE_IMAGE_INTRO },
+        { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+      ];
+
   return {
     url: VLM.openaiUrl,
     headers: {
@@ -84,20 +128,30 @@ export function buildOpenAiRequest(config: VlmConfig, dataUrl: string) {
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: VLM_PROMPT },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: "이 ROI 크롭을 판정해 JSON으로 답해 주세요." },
-            { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
-          ],
-        },
+        { role: "user", content },
       ],
     }),
   };
 }
 
-export function buildGeminiRequest(config: VlmConfig, dataUrl: string) {
-  const base64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+/** Gemini generateContent 요청 본문. 두 장이면 기준 프레임을 먼저 넣는다. */
+export function buildGeminiRequest(
+  config: VlmConfig,
+  dataUrl: string,
+  baselineDataUrl?: string | null,
+) {
+  const baseline = baselineDataUrl?.trim() ? baselineDataUrl : null;
+  const parts: Array<Record<string, unknown>> = [
+    { text: VLM_PROMPT },
+    { text: baseline ? TWO_IMAGE_INTRO : SINGLE_IMAGE_INTRO },
+  ];
+  if (baseline) {
+    parts.push({ text: BASELINE_LABEL });
+    parts.push({ inline_data: { mime_type: "image/jpeg", data: imageBase64(baseline) } });
+    parts.push({ text: CURRENT_LABEL });
+  }
+  parts.push({ inline_data: { mime_type: "image/jpeg", data: imageBase64(dataUrl) } });
+
   return {
     url: `${VLM.geminiUrl}/${encodeURIComponent(config.model)}:generateContent`,
     headers: {
@@ -106,16 +160,7 @@ export function buildGeminiRequest(config: VlmConfig, dataUrl: string) {
       "x-goog-api-key": config.apiKey,
     },
     body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: VLM_PROMPT },
-            { text: "이 ROI 크롭을 판정해 JSON으로 답해 주세요." },
-            { inline_data: { mime_type: "image/jpeg", data: base64 } },
-          ],
-        },
-      ],
+      contents: [{ role: "user", parts }],
       generationConfig: {
         temperature: 0,
         maxOutputTokens: 400,
@@ -288,16 +333,23 @@ function extractText(provider: Exclude<VlmProvider, "none">, payload: unknown): 
 export async function requestVlm(
   config: VlmConfig,
   dataUrl: string,
-  options: { signal?: AbortSignal; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+  options: {
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    /** 조리 시작의 정상 상태 프레임. 주면 두 장을 함께 보내 '기준에 없던 변화'만 탄화로 본다. */
+    baselineDataUrl?: string | null;
+  } = {},
 ): Promise<VlmJudgement> {
   if (config.provider === "none") throw new Error("VLM 제공자가 선택되지 않았습니다.");
   if (!config.apiKey.trim()) throw new Error("VLM API 키가 없습니다.");
 
   const fetcher = options.fetchImpl ?? fetch;
+  const baseline = options.baselineDataUrl?.trim() ? options.baselineDataUrl : null;
   const request =
     config.provider === "openai"
-      ? buildOpenAiRequest(config, dataUrl)
-      : buildGeminiRequest(config, dataUrl);
+      ? buildOpenAiRequest(config, dataUrl, baseline)
+      : buildGeminiRequest(config, dataUrl, baseline);
 
   const controller = new AbortController();
   const timeout = options.timeoutMs ?? VLM.timeoutMs;

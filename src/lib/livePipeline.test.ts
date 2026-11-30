@@ -40,7 +40,7 @@ function fakeEmbedding(captionCode: StateCode = "S3") {
   );
 }
 
-function makeFrame(value = 120): SampledFrame {
+function makeFrame(value = 120, dataUrl = "data:image/jpeg;base64,QUJD"): SampledFrame {
   const width = 8;
   const height = 8;
   const data = new Uint8ClampedArray(width * height * 4);
@@ -51,7 +51,7 @@ function makeFrame(value = 120): SampledFrame {
     data[i * 4 + 3] = 255;
   }
   return {
-    dataUrl: "data:image/jpeg;base64,QUJD",
+    dataUrl,
     imageData: { data, width, height } as unknown as ImageData,
     t: 0,
     width,
@@ -80,6 +80,30 @@ const NO_POT_JUDGEMENT: VlmJudgement = {
   potPresent: false,
 };
 
+/**
+ * 바닥에 원래 그을음이 있는 냄비를 첫 프레임만 보고 S4라고 적은 응답(오탐 모양).
+ * 연기도 없고 바닥은 정상이라고 스스로 적어 근거가 서로 어긋난다.
+ */
+const SOOT_S4_JUDGEMENT: VlmJudgement = {
+  state: "S4",
+  risk: 97,
+  confidence: 0.9,
+  captionKo: "냄비가 보이며 바닥이 검게 탄화되었습니다.",
+  captionEn: "A pot is visible and its bottom is blackened.",
+  evidence: {
+    ...EVIDENCE_BY_STATE.S4,
+    smoke: { present: false, color: "none" },
+    potBottom: "normal",
+  },
+  potPresent: true,
+};
+
+/** 정말로 탄화된 경우(연기·검은 바닥) — 이 응답은 그대로 S4로 둔다. */
+const REAL_S4_JUDGEMENT: VlmJudgement = {
+  ...SOOT_S4_JUDGEMENT,
+  evidence: { ...EVIDENCE_BY_STATE.S4 },
+};
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 응답 시점을 테스트가 직접 정하는 약속. */
@@ -95,7 +119,7 @@ function build(options: {
   frames?: SampledFrame[];
   vlm?: VlmConfig | null;
   embedding?: EmbeddingConfig | null;
-  request?: () => Promise<VlmJudgement>;
+  request?: (config: VlmConfig, dataUrl: string, baseline?: string | null) => Promise<VlmJudgement>;
   requestEmbedding?: (config: EmbeddingConfig, texts: string[]) => Promise<number[][]>;
   onVlmError?: (message: string | null) => void;
   onEmbeddingError?: (message: string | null) => void;
@@ -104,6 +128,7 @@ function build(options: {
   const entries: LiveEntry[] = [];
   const errors: Array<string | null> = [];
   const embeddingErrors: Array<string | null> = [];
+  const baselines: Array<string | null> = [];
   let now = 0;
   const request = vi.fn(options.request ?? (async () => JUDGEMENT));
   const embedding = fakeEmbedding();
@@ -113,6 +138,7 @@ function build(options: {
     getVlm: () => options.vlm ?? null,
     getEmbedding: options.embedding === undefined ? undefined : () => options.embedding ?? null,
     onEntry: (entry) => entries.push(entry),
+    onBaseline: (dataUrl) => baselines.push(dataUrl),
     onVlmError: (message) => {
       errors.push(message);
       options.onVlmError?.(message);
@@ -131,6 +157,7 @@ function build(options: {
     entries,
     errors,
     embeddingErrors,
+    baselines,
     request,
     requestEmbedding,
     advance: (ms: number) => {
@@ -414,5 +441,141 @@ describe("실시간 분석 파이프라인", () => {
     expect(log.analyzer).toBe("heuristic");
     expect(log.state).toBe(entries[0].analysis.state);
     expect(log.captionKo).toBe(entries[0].analysis.captionKo);
+  });
+});
+
+describe("기준 프레임(baseline) 비교", () => {
+  const F1 = "data:image/jpeg;base64,RjE=";
+  const F2 = "data:image/jpeg;base64,RjI=";
+  const F3 = "data:image/jpeg;base64,RjM=";
+
+  it("시작한 첫 프레임을 기준으로 잡고 화면에 알린다", async () => {
+    const { pipeline, baselines } = build({ vlm: null, frames: [makeFrame(100, F1)] });
+    await pipeline.tick();
+
+    expect(pipeline.baseline).toBe(F1);
+    expect(baselines).toEqual([F1]);
+  });
+
+  it("첫 매장은 한 장으로, 다음 매장부터는 기준 프레임을 함께 보낸다", async () => {
+    const { pipeline, advance, request } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+    });
+    await pipeline.tick(); // 첫 매장: 기준을 잡은 바로 그 프레임이라 비교할 것이 없다
+    await flush();
+    advance(3000);
+    await pipeline.tick(); // 두 번째 매장: 기준 F1과 비교
+    await flush();
+
+    expect(request.mock.calls[0][2]).toBeNull();
+    expect(request.mock.calls[1][2]).toBe(F1);
+  });
+
+  it("첫 응답이 '냄비 없음'이면 첫 pot_present=true 프레임으로 기준을 다시 잡는다", async () => {
+    const replies: VlmJudgement[] = [NO_POT_JUDGEMENT, JUDGEMENT];
+    const { pipeline, advance, request } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(80, F1), makeFrame(120, F2), makeFrame(130, F3)],
+      request: async () => replies.shift() ?? JUDGEMENT,
+    });
+
+    await pipeline.tick(); // F1: 책상 장면 → 미탐지. 이 화면은 기준이 되면 안 된다
+    await flush();
+    advance(3000);
+    await pipeline.tick(); // F2: 냄비 확인 → 기준을 F2로
+    await flush();
+    advance(3000);
+    await pipeline.tick(); // F3: 기준 F2와 비교
+    await flush();
+
+    expect(pipeline.baseline).toBe(F2);
+    expect(request.mock.calls[2][2]).toBe(F2);
+  });
+
+  it("resetBaseline()은 다음 프레임을 새 기준으로 잡는다", async () => {
+    const { pipeline, advance, request, baselines } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2), makeFrame(130, F3)],
+    });
+    await pipeline.tick();
+    await flush();
+    expect(pipeline.baseline).toBe(F1);
+
+    pipeline.resetBaseline();
+    expect(pipeline.baseline).toBeNull();
+    expect(baselines.at(-1)).toBeNull();
+
+    advance(3000);
+    await pipeline.tick(); // F2가 새 기준이 된다
+    await flush();
+    expect(pipeline.baseline).toBe(F2);
+
+    advance(3000);
+    await pipeline.tick(); // F3은 새 기준 F2와 비교한다
+    await flush();
+    expect(request.mock.calls.at(-1)?.[2]).toBe(F2);
+  });
+
+  it("reset()은 기준도 지운다(모드를 바꿀 때)", async () => {
+    const { pipeline, baselines } = build({ vlm: null, frames: [makeFrame(100, F1)] });
+    await pipeline.tick();
+    pipeline.reset();
+    expect(pipeline.baseline).toBeNull();
+    expect(baselines.at(-1)).toBeNull();
+  });
+});
+
+describe("기준 비교 중 S4 오탐 방지", () => {
+  const F1 = "data:image/jpeg;base64,RjE=";
+  const F2 = "data:image/jpeg;base64,RjI=";
+
+  it("연기·바닥 변화 근거 없이 S4라고 하면 S2로 낮춘다", async () => {
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => SOOT_S4_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.source).toBe("vlm");
+    expect(entry.analysis.state).toBe("S2");
+    expect(entry.analysis.risk).toBeLessThan(85);
+    expect(entry.analysis.basis).toContain("S4를 S2로 낮춤");
+    expect(entry.analysis.hint).toBe("S4");
+  });
+
+  it("기준을 잡은 첫 매장(한 장 판정)에서는 낮추지 않는다", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1)],
+      request: async () => SOOT_S4_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries.at(-1)!.analysis.state).toBe("S4");
+  });
+
+  it("연기가 보이거나 바닥이 검어진 진짜 탄화는 그대로 둔다", async () => {
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => REAL_S4_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S4");
+    expect(entry.analysis.basis).not.toContain("S4를 S2로 낮춤");
   });
 });
