@@ -39,6 +39,8 @@ type SynthLike = Pick<SpeechSynthesis, "speak" | "cancel" | "getVoices">;
 export interface AudioHandle {
   src: string;
   volume: number;
+  /** iOS Safari는 `volume` 설정을 무시하므로, 들리지 않게 할 때는 `muted`를 함께 쓴다. */
+  muted?: boolean;
   currentTime: number;
   play: () => Promise<void> | void;
   pause: () => void;
@@ -213,6 +215,7 @@ export function makeSpeechAnnouncer(
         loadedSrc = path;
       }
       element.volume = SPEECH.volume;
+      element.muted = false;
       element.currentTime = 0;
       const played = element.play();
       // 재생이 거부되면(파일 없음·자동재생 차단·코덱 없음) 브라우저 음성으로 대신 읽는다.
@@ -240,11 +243,13 @@ export function makeSpeechAnnouncer(
             loadedSrc = path;
           }
           element.volume = 0;
+          element.muted = true; // iOS Safari는 volume 0을 무시한다.
           const played = element.play();
           const settle = () => {
             try {
               element.pause();
               element.currentTime = 0;
+              element.muted = false;
             } catch {
               // 무시.
             }

@@ -47,6 +47,7 @@ function makeFakeAudio(playImpl: () => Promise<void> | void = () => Promise.reso
   const audio: AudioHandle = {
     src: "",
     volume: 1,
+    muted: false,
     currentTime: 0,
     play: () => {
       calls.push("play");
@@ -303,11 +304,18 @@ describe("미리 만든 안내 음성(mp3)", () => {
 
     expect(calls).toEqual(["play"]);
     expect(audio.volume).toBe(0);
+    expect(audio.muted).toBe(true); // iOS Safari는 volume 0을 무시하므로 muted도 함께 건다.
     expect(audio.src).toBe(SPEECH.audio.enabled);
 
     await Promise.resolve();
     await Promise.resolve();
     expect(calls).toEqual(["play", "pause"]);
+    expect(audio.muted).toBe(false);
+
+    // 다음 안내는 소리가 나야 한다.
+    announcer.announce(SPEECH.lines.S2);
+    expect(audio.volume).toBe(SPEECH.volume);
+    expect(audio.muted).toBe(false);
   });
 
   it("음성 합성도 Audio도 없는 환경(jsdom)에서는 조용히 no-op이다", () => {
