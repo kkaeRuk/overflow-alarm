@@ -81,7 +81,7 @@ src/lib/types.ts          Caption, Evidence, Judgement, RiskPoint, SessionLog, R
 src/lib/mockSession.ts    110초 모의 세션 데이터 생성기(실제 추론 아님)
 src/lib/frame.ts          grabFrame(video, roi) + 5fps 샘플러
 src/lib/liveAnalyzer.ts   오프라인 휴리스틱(프레임 차분·밝기·어두운 비율 → S0~S4 + 캡션)
-src/lib/livePipeline.ts   1초 분석 틱, VLM 2.5초 호출·락·폴백, 임베딩 판정 결합, 로그 변환
+src/lib/livePipeline.ts   설정한 분석 주기(기본 3초) 틱·같은 주기 VLM 호출·락·폴백, 임베딩 판정 결합, VLM 판정 유지, 로그 변환
 src/lib/vlmClient.ts      OpenAI/Gemini 직접 호출, 응답 JSON 파싱, localStorage 설정
 src/lib/embeddingClient.ts      임베딩 API 호출(text-embedding-3-small / text-embedding-004)
 src/lib/embeddingClassifier.ts  코사인·softmax·판정 보류·프로토타입 임베딩 캐시

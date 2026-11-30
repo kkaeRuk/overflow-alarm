@@ -150,6 +150,7 @@ export interface RemoteSendStatus {
 export interface Settings {
   caution: number;
   danger: number;
-  analysisFps: number;
+  /** 몇 초마다 ROI 한 장을 분석할지(초). 실시간 분석 주기이자 VLM 호출 주기다. */
+  analysisIntervalSec: number;
   chartWindowSec: number;
 }

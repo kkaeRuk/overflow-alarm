@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { HEURISTIC } from "@/lib/config";
+import { HEURISTIC, HYSTERESIS_SEC } from "@/lib/config";
 import {
   HeuristicAnalyzer,
   computeMetrics,
@@ -145,10 +145,14 @@ describe("오프라인 휴리스틱 판정", () => {
   it("한 번의 튐으로는 단계를 바꾸지 않는다(히스테리시스)", () => {
     const analyzer = new HeuristicAnalyzer();
     feed(analyzer, () => makeFrame(120), 2); // S0 고정
-    const spike = analyzer.analyze(bandFrame(8, 8, 190));
-    expect(spike.state).toBe("S0"); // 1.5초 진입 조건 미충족
-    const second = analyzer.analyze(bandFrame(20, 8, 190));
-    expect(second.state).toBe("S2"); // 두 번째 틱에 진입
+    // 진입에 필요한 틱 수는 분석 주기가 정한다(1.5초 진입 / 주기). 기본 주기 3초면 한 틱이다.
+    const neededTicks = Math.max(1, Math.ceil(HYSTERESIS_SEC.enter / (HEURISTIC.tickMs / 1000)));
+    let state = analyzer.analyze(bandFrame(8, 8, 190)).state;
+    for (let tick = 1; tick < neededTicks; tick += 1) {
+      expect(state).toBe("S0"); // 진입 조건 미충족
+      state = analyzer.analyze(bandFrame(20, 8, 190)).state;
+    }
+    expect(state).toBe("S2"); // 조건을 채운 틱에 진입
   });
 
   it("reset하면 이전 프레임·상태를 모두 잊는다", () => {

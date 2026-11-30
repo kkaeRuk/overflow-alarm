@@ -142,7 +142,17 @@ interface SessionState {
   /** 실시간 분석 로그를 모두 비운다(같은 영상을 처음부터 다시 볼 때). */
   resetLive: () => void;
 
-  pushLiveLog: (log: SessionLog, judgement: Judgement, caption: Caption) => void;
+  /**
+   * 실시간 로그 한 건을 화면 상태에 반영한다.
+   * `appendLog: false`는 직전 VLM 판정을 이어 받은 틱용이다(배지·차트·미탐지 표시만 갱신하고
+   * 같은 캡션 줄은 로그에 다시 쌓지 않는다).
+   */
+  pushLiveLog: (
+    log: SessionLog,
+    judgement: Judgement,
+    caption: Caption,
+    options?: { appendLog?: boolean },
+  ) => void;
 
   /** 휴대폰을 돌리지 않고 영상만 돌려 보기 위한 화면 회전 각도. */
   viewRotation: 0 | 90 | 180 | 270;
@@ -278,8 +288,12 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         danger: Math.round(
           clamp(patch.danger ?? state.settings.danger, b.danger.min, b.danger.max),
         ),
-        analysisFps: Math.round(
-          clamp(patch.analysisFps ?? state.settings.analysisFps, b.analysisFps.min, b.analysisFps.max),
+        analysisIntervalSec: Math.round(
+          clamp(
+            patch.analysisIntervalSec ?? state.settings.analysisIntervalSec,
+            b.analysisIntervalSec.min,
+            b.analysisIntervalSec.max,
+          ),
         ),
         chartWindowSec: Math.round(
           clamp(
@@ -503,9 +517,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       };
     }),
 
-  pushLiveLog: (log, judgement, caption) =>
+  pushLiveLog: (log, judgement, caption, options) =>
     set((state) => ({
-      logs: appendLog(state, log),
+      // 이어 받은 틱(같은 VLM 판정)은 같은 캡션 줄을 다시 쌓지 않고, 배지·차트·미탐지 표시만
+      // 최신 값으로 이어 준다. 그대로 쌓으면 몇 초마다 같은 문장이 로그를 채운다.
+      logs: options?.appendLog === false ? state.logs : appendLog(state, log),
       riskSeries: appendRiskPoint(state, { t: log.t, risk: judgement.risk }),
       latest: judgement,
       latestCaption: caption,

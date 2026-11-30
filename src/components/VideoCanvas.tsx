@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 
 import {
   APP,
+  FRAME_SAMPLE,
   HELP_TEXT,
   MOCK_SESSION,
   MOCK_VIDEO,
@@ -133,7 +134,7 @@ export function VideoCanvas() {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
-  // 프레임 샘플러가 마지막으로 꺼낸 ROI 크롭. 1초 분석 틱이 여기서 최신 장을 집어 간다.
+  // 프레임 샘플러가 마지막으로 꺼낸 ROI 크롭. 분석 틱이 여기서 최신 장을 집어 간다.
   const latestFrameRef = useRef<SampledFrame | null>(null);
   const liveIdRef = useRef(0);
   // 탐색 바로 위치를 옮겼을 때 분석기 상태를 되돌리기 위해 파이프라인을 들고 있는다.
@@ -441,7 +442,7 @@ export function VideoCanvas() {
     };
   }, [mode, webcamAttempt, facing, setVideoReady, showNotice]);
 
-  // 5fps 프레임 샘플링: ROI 크롭 미리보기와 1초 분석 틱이 쓸 최신 프레임을 만든다.
+  // 5fps 프레임 샘플링: ROI 크롭 미리보기와 분석 틱이 쓸 최신 프레임을 만든다.
   // 모의 모드·샘플은 모의 판정을 쓰므로 프리뷰만 쓰고, 웹캠·파일은 아래 파이프라인이 분석한다.
   useEffect(() => {
     const video = videoRef.current;
@@ -451,7 +452,7 @@ export function VideoCanvas() {
     const sampler = startFrameSampler({
       video,
       getRoi: () => useSessionStore.getState().roi,
-      fps: settings.analysisFps,
+      fps: FRAME_SAMPLE.fps,
       onFrame: (frame) => {
         latestFrameRef.current = frame;
         const store = useSessionStore.getState();
@@ -461,14 +462,14 @@ export function VideoCanvas() {
     });
 
     return () => sampler.stop();
-  }, [mode, videoReady, settings.analysisFps]);
+  }, [mode, videoReady]);
 
-  // 실시간 분석: 웹캠이 열려 있거나 파일·샘플 영상이 재생 중이면 1초마다 ROI를 분석해
+  // 실시간 분석: 웹캠이 열려 있거나 파일·샘플 영상이 재생 중이면 설정한 분석 주기마다 ROI를 분석해
   // 상태 배지·위험도 차트·캡션 로그·경고 띠를 함께 갱신한다.
-  // VLM 키가 있으면 캡션을 받고, 그 캡션을 의미 임베딩으로 5개 상태 프로토타입과 비교한다.
+  // VLM 키가 있으면 같은 주기로 캡션을 받고, 그 캡션을 의미 임베딩으로 5개 상태 프로토타입과 비교한다.
   useEffect(() => {
     if (!liveRunning) return;
-    liveIdRef.current = 0;
+    // 분석 주기를 바꾸면 파이프라인을 다시 만든다. 이때 로그 id가 겹치지 않도록 번호는 이어 간다.
     const pipeline = new LivePipeline({
       getFrame: () => latestFrameRef.current,
       getVlm: () => {
@@ -493,11 +494,15 @@ export function VideoCanvas() {
         liveIdRef.current += 1;
         const log = toLiveLog(entry, `live-${liveIdRef.current}-${entry.t}`);
         const { judgement, caption } = analysisToFrames(entry.analysis, entry.t);
-        store.pushLiveLog(log, judgement, caption);
+        // 이어 받은 틱은 로그 줄을 늘리지 않고 배지·차트만 갱신한다(같은 캡션 중복 방지).
+        store.pushLiveLog(log, judgement, caption, { appendLog: !entry.carried });
       },
       onVlmError: (message) => useSessionStore.getState().setVlmError(message),
       onEmbeddingError: (message) => useSessionStore.getState().setEmbeddingError(message),
       onBaseline: (dataUrl) => setBaseline({ key: baselineKey, dataUrl }),
+      // 설정한 분석 주기가 휴리스틱 틱과 VLM 호출 간격을 함께 정한다(기본 3초).
+      intervalMs: settings.analysisIntervalSec * 1000,
+      vlmIntervalMs: settings.analysisIntervalSec * 1000,
     });
     pipelineRef.current = pipeline;
     pipeline.start();
@@ -505,7 +510,7 @@ export function VideoCanvas() {
       pipeline.stop();
       if (pipelineRef.current === pipeline) pipelineRef.current = null;
     };
-  }, [liveRunning, mode, baselineKey]);
+  }, [liveRunning, mode, baselineKey, settings.analysisIntervalSec]);
 
   // 샘플 모드(타임라인 데모): 영상 재생 위치에 맞춰 1초마다 모의 판정을 쌓는다.
   // 타임라인이 있는 클립(01_preheat·02_boil)에서만 값이 생기고, 나머지는 재생만 한다.
@@ -1198,7 +1203,7 @@ export function VideoCanvas() {
           )}
           {mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive) ? (
             <span className="ml-auto font-mono text-[10px] text-slate-500">
-              {liveRunning ? "1초마다 분석" : liveSource ? "마지막 판정" : ""}
+              {liveRunning ? `${settings.analysisIntervalSec}초마다 분석` : liveSource ? "마지막 판정" : ""}
             </span>
           ) : null}
         </div>
@@ -1215,10 +1220,10 @@ export function VideoCanvas() {
               : liveRunning
                 ? "첫 ROI 프레임을 기다리는 중입니다…"
                 : mode === "webcam"
-                  ? "카메라를 열면 1초마다 냄비를 분석합니다."
+                  ? `카메라를 열면 ${settings.analysisIntervalSec}초마다 냄비를 분석합니다.`
                   : mode === "sample"
-                    ? "이 영상을 실제 VLM+임베딩 파이프라인으로 분석합니다. 재생하면 1초마다 판정합니다."
-                    : "영상을 재생하면 1초마다 냄비를 분석합니다."}
+                    ? `이 영상을 실제 VLM+임베딩 파이프라인으로 분석합니다. 재생하면 ${settings.analysisIntervalSec}초마다 판정합니다.`
+                    : `영상을 재생하면 ${settings.analysisIntervalSec}초마다 냄비를 분석합니다.`}
         </p>
         {!simulated && liveSource && latestCaption ? (
           <p className="mt-0.5 font-mono text-[10px] text-slate-400">

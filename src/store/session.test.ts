@@ -27,7 +27,11 @@ function resetStore() {
 }
 
 /** 실시간 분석 로그 한 줄을 store에 직접 밀어 넣는다. */
-function pushLive(t: number, state: "S0" | "S1" | "S2" | "S3" | "S4") {
+function pushLive(
+  t: number,
+  state: "S0" | "S1" | "S2" | "S3" | "S4",
+  options?: { appendLog?: boolean },
+) {
   const probs = { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0, [state]: 1 } as Record<
     "S0" | "S1" | "S2" | "S3" | "S4",
     number
@@ -58,6 +62,7 @@ function pushLive(t: number, state: "S0" | "S1" | "S2" | "S3" | "S4") {
       captionEn: `${state} caption`,
       confidence: 0.7,
     },
+    options,
   );
 }
 
@@ -372,6 +377,21 @@ describe("샘플 실시간 분석 전환", () => {
     expect(useSessionStore.getState().logs).toHaveLength(2);
   });
 
+  it("이어 받은 틱은 캡션 로그를 늘리지 않고 판정·차트만 이어 준다", () => {
+    useSessionStore.getState().setMode("file");
+    pushLive(0, "S1");
+    // 다음 VLM 응답 전, 직전 판정을 그대로 이어 받은 틱.
+    pushLive(1, "S1", { appendLog: false });
+
+    const state = useSessionStore.getState();
+    // 같은 캡션 줄이 몇 초마다 다시 쌓이지 않는다.
+    expect(state.logs).toHaveLength(1);
+    // 하지만 상태 배지·판정·차트는 이어 받은 값으로 최신이다.
+    expect(state.latest?.t).toBe(1);
+    expect(state.latestCaption?.captionKo).toBe("S1 캡션");
+    expect(state.riskSeries.map((point) => point.t)).toEqual([0, 1]);
+  });
+
   it("같은 영상을 처음부터 다시 볼 때 실시간 로그를 비운다", () => {
     useSessionStore.getState().setMode("file");
     pushLive(0, "S0");
@@ -392,8 +412,8 @@ describe("설정", () => {
   });
 
   it("범위를 벗어난 값은 경계로 잘린다", () => {
-    useSessionStore.getState().updateSettings({ analysisFps: 99 });
-    expect(useSessionStore.getState().settings.analysisFps).toBe(10);
+    useSessionStore.getState().updateSettings({ analysisIntervalSec: 99 });
+    expect(useSessionStore.getState().settings.analysisIntervalSec).toBe(15);
   });
 
   it("ROI 초기화는 기본 중앙 60%×60%로 돌린다", () => {

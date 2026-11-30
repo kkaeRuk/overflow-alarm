@@ -81,7 +81,7 @@ export default function Home() {
       )}
 
       <footer className="border-t border-slate-200 bg-white px-4 py-2 text-[10px] text-slate-400">
-        DGIST 컴퓨터비전 기말발표 데모 · 웹캠·파일·샘플(실시간)은 1초마다 실시간 분석(VLM 캡션 +
+        DGIST 컴퓨터비전 기말발표 데모 · 웹캠·파일·샘플(실시간)은 설정한 분석 주기(기본 3초)마다 실시간 분석(VLM 캡션 +
         의미 임베딩, 키가 없을 때만 휴리스틱) · 모의 세션과 샘플 타임라인 데모는 모의 데이터 · 원격
         알림은 ntfy.sh 공개 릴레이 · 실제 측정 수치는 아직 표기하지 않습니다(측정 예정).
       </footer>

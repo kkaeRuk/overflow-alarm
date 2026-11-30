@@ -8,25 +8,31 @@ export const APP = {
   subtitle: "카메라가 끓는 상태를 문장으로 읽고, 의미로 판정합니다",
   stage: "3단계",
   stageNote:
-    "웹캠·파일·샘플(실시간 분석)은 1초마다 ROI를 분석합니다. 설정에 VLM 키를 넣으면 VLM 캡션 + 의미 임베딩 유사도로 판정하고, 키가 없을 때만 오프라인 휴리스틱으로 폴백합니다. 모의 세션과 샘플의 타임라인 데모는 모의 데이터입니다.",
+    "웹캠·파일·샘플(실시간 분석)은 설정한 분석 주기(기본 3초)마다 ROI를 분석합니다. 설정에 VLM 키를 넣으면 같은 주기로 VLM 캡션 + 의미 임베딩 유사도로 판정하고, 키가 없을 때만 오프라인 휴리스틱으로 폴백합니다. 모의 세션과 샘플의 타임라인 데모는 모의 데이터입니다.",
   mockBadge: "모의 데이터",
   liveNote:
-    "ROI를 1초마다 분석합니다. 설정에 VLM 키를 넣으면 2.5초마다 캡션을 받아 그 문장을 의미 임베딩으로 5개 상태 프로토타입과 비교해 판정합니다(판정 출처 · VLM + 임베딩). 키가 없거나 호출이 실패할 때만 브라우저 안 휴리스틱으로 폴백합니다. 정확도·지연은 아직 측정하지 않았습니다.",
+    "ROI를 설정한 분석 주기(기본 3초)마다 분석합니다. 설정에 VLM 키를 넣으면 같은 주기로 캡션을 받아 그 문장을 의미 임베딩으로 5개 상태 프로토타입과 비교해 판정합니다(판정 출처 · VLM + 임베딩). 키가 없거나 호출이 실패할 때만 브라우저 안 휴리스틱으로 폴백합니다. 정확도·지연은 아직 측정하지 않았습니다.",
 } as const;
 
 export const DEFAULT_SETTINGS: Settings = {
   caution: 60, // 주의 기준선
   danger: 85, // 위험 기준선
-  analysisFps: 5, // 프레임 샘플링 주기
+  analysisIntervalSec: 3, // 분석 주기(초). 3초마다 ROI 한 장을 분석한다
   chartWindowSec: 60, // 위험도 차트 표시 구간
 };
 
 export const SETTINGS_BOUNDS = {
   caution: { min: 10, max: 95 },
   danger: { min: 15, max: 99 },
-  analysisFps: { min: 1, max: 10 },
+  analysisIntervalSec: { min: 1, max: 15 },
   chartWindowSec: { min: 15, max: 180 },
 } as const;
+
+/**
+ * ROI 크롭 미리보기용 프레임 샘플링(fps). 분석 주기와 별개로 화면 미리보기만 자주 갱신한다.
+ * 분석(휴리스틱·VLM)은 설정한 분석 주기(DEFAULT_SETTINGS.analysisIntervalSec)마다 돈다.
+ */
+export const FRAME_SAMPLE = { fps: 5 } as const;
 
 /** 판정 규칙 초기값(설계서 §3.3). 3단계에서 risk.ts가 이 값을 읽는다. */
 export const HYSTERESIS_SEC = { enter: 1.5, exit: 3 } as const;
@@ -48,8 +54,8 @@ export const MOTION_GATE_LOW = 6;
  * - dark: 밝기 55 이하(탄 자리·그늘) 픽셀 비율
  */
 export const HEURISTIC = {
-  /** 분석 주기(ms). 이 주기마다 ROI 한 장을 본다. */
-  tickMs: 1000,
+  /** 분석 주기(ms)의 기본값. 이 주기마다 ROI 한 장을 본다(설정에서 1~15초로 바꿀 수 있다). */
+  tickMs: 3000,
   brightLum: 205,
   darkLum: 55,
   /** 지표 EMA(깜빡임 완화) 계수 */
@@ -101,8 +107,8 @@ export const VLM = {
     { id: "gemini", label: "Gemini" },
   ],
   defaultModel: { openai: "gpt-4o-mini", gemini: "gemini-2.0-flash" } as const,
-  /** VLM 호출 최소 간격(ms). 중복 요청은 파이프라인 락으로 막는다. */
-  minIntervalMs: 2500,
+  /** VLM 호출 최소 간격(ms). 분석 주기와 같게 두어 분석할 때마다 한 번 부른다. */
+  minIntervalMs: 3000,
   /** 한 번의 호출 제한 시간(ms) */
   timeoutMs: 8000,
   /** VLM 입력 ROI 크롭 장변(px). frame.ts의 roiLongSide와 같은 값 */

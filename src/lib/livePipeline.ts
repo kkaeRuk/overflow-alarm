@@ -1,9 +1,12 @@
 // 실시간 분석 파이프라인(설계서 §3.4 (B)~(E)의 앱 쪽 구현).
-// 1초마다 최신 ROI 프레임 한 장을 휴리스틱으로 분석해 상태 배지·위험도 차트·캡션 로그에
-// 밀어 넣고, VLM 키가 있으면 2.5초 간격으로 같은 크롭을 VLM에 보내 캡션을 받는다.
+// 설정한 분석 주기(기본 3초)마다 최신 ROI 프레임 한 장을 휴리스틱으로 분석해
+// 상태 배지·위험도 차트·캡션 로그에 밀어 넣고, VLM 키가 있으면 같은 주기로 같은 크롭을
+// VLM에 보내 캡션을 받는다.
 // 받은 캡션은 의미 임베딩으로 5개 상태 프로토타입과 비교해 최종 판정(상태·위험도·확률)을 만든다.
 //   · 임베딩 호출이 실패하면 그 응답에 한해 VLM state_hint로 안전 폴백한다.
 //   · VLM 호출이 실패하면 휴리스틱 결과가 그대로 흐르고, 오류는 작은 상태 표시로만 남긴다.
+//   · VLM이 살아 있는 동안의 틱은 그 판정을 이어 쓴다. 휴리스틱으로 갈아타면 상태 배지가
+//     `안전 ↔ 예열`처럼 주기마다 깜박이고, 곧 도착할 VLM 응답과도 어긋나기 때문이다.
 // 2026-12-01: 조리 시작의 첫 프레임을 기준(baseline)으로 잡아 현재 프레임과 함께 두 장으로 보낸다.
 // 바닥에 원래 있던 그을음·검은 코팅을 탄화(S4)로 오탐하던 문제를 막기 위해서다.
 
@@ -42,6 +45,11 @@ export interface LiveEntry {
   latencyMs: number | null;
   /** 이 항목을 만들면서 생긴 폴백 사유(임베딩 실패 등). 없으면 null. */
   error: string | null;
+  /**
+   * 다음 VLM 응답 전까지 직전 VLM 판정을 그대로 이어 쓴 항목(이 프레임은 VLM이 보지 않았다).
+   * 화면은 배지·차트·미탐지 표시를 최신 값으로 이어 받되, 같은 캡션 줄을 로그에 다시 쌓지 않는다.
+   */
+  carried?: boolean;
 }
 
 export interface LivePipelineOptions {
@@ -107,12 +115,12 @@ export class LivePipeline {
   private vlmInFlight = false;
   private stopped = false;
   /**
-   * 마지막 VLM 응답의 pot_present. VLM은 2.5초마다 부르고 휴리스틱은 1초마다 도므로,
-   * 미탐지로 판정된 뒤 다음 VLM 응답 전까지의 1초 항목도 같은 결론을 유지한다
-   * (안 그러면 책상 장면에서 1초마다 '미탐지 ↔ 안전(잔잔)'이 번갈아 깜박인다).
+   * 마지막으로 성공한 VLM(+임베딩) 판정. 다음 VLM 응답이 올 때까지의 틱은 이 판정을 그대로
+   * 이어 쓴다. 이 프레임의 휴리스틱(예: 예열)으로 갈아타면 상태 배지가 `안전 ↔ 예열`로
+   * 주기마다 깜박이고, 곧 도착할 VLM 응답과 화면이 어긋난다.
+   * VLM 호출이 실패하거나 `reset()`·`resetAnalyzer()`를 부르면 비워 휴리스틱 폴백으로 돌아간다.
    */
-  private lastPotPresent: boolean | null = null;
-  private lastNoPotCaption: { ko: string; en: string } | null = null;
+  private lastVlm: { analysis: LiveAnalysis; source: "vlm" | "vlm+embedding" } | null = null;
   /**
    * 조리 시작의 정상 상태 프레임(ROI 크롭 dataUrl). VLM에 현재 프레임과 함께 두 장으로 보내
    * 바닥에 원래 있던 그을음·검은 코팅을 탄화(S4)로 오탐하지 않게 한다.
@@ -166,8 +174,7 @@ export class LivePipeline {
     this.analyzer.reset();
     this.startAt = null;
     this.lastVlmAt = null;
-    this.lastPotPresent = null;
-    this.lastNoPotCaption = null;
+    this.lastVlm = null;
     this.prototypes.clear();
     this.clearBaseline();
   }
@@ -198,12 +205,11 @@ export class LivePipeline {
   resetAnalyzer() {
     this.analyzer.reset();
     this.lastVlmAt = null;
-    this.lastPotPresent = null;
-    this.lastNoPotCaption = null;
+    this.lastVlm = null;
   }
 
   /**
-   * 한 번 분석한다. VLM은 응답을 기다리지 않고 띄워 두므로(비동기) 1초 주기가 막히지 않는다.
+   * 한 번 분석한다. VLM은 응답을 기다리지 않고 띄워 두므로(비동기) 분석 주기가 막히지 않는다.
    * VLM 응답은 도착하면 같은 세션일 때만 따로 한 건 더 남긴다.
    */
   async tick(): Promise<void> {
@@ -221,16 +227,30 @@ export class LivePipeline {
     const now = this.now();
     const t = this.currentSeconds(now);
 
+    const config = this.options.getVlm();
+    // VLM을 껐으면(키를 지웠거나 제공자를 '없음'으로 바꿨으면) 들고 있던 판정도 버린다.
+    if (!config) this.lastVlm = null;
+
     const heuristic = this.analyzer.analyze(frame.imageData);
     if (this.stopped) return;
-    // 직전 VLM이 '냄비 없음'이었다면 이 1초 프레임도 미탐지로 이어 간다.
-    const analysis =
-      this.lastPotPresent === false && this.lastNoPotCaption
-        ? mergeNoPotHold(heuristic, this.lastNoPotCaption)
-        : heuristic;
-    this.options.onEntry({ t, analysis, source: "heuristic", latencyMs: null, error: null });
 
-    const config = this.options.getVlm();
+    const held = this.lastVlm;
+    if (held) {
+      // VLM이 살아 있는 동안의 틱: 이 프레임의 휴리스틱 판정으로 갈아타지 않고 직전 VLM 판정을
+      // 그대로 이어 준다(상태·위험도·확률·신뢰도·캡션·근거·출처 모두). 미탐지 판정도 같이 이어진다.
+      this.options.onEntry({
+        t,
+        analysis: held.analysis,
+        source: held.source,
+        latencyMs: null,
+        error: null,
+        carried: true,
+      });
+    } else {
+      // VLM이 없거나, 아직 첫 응답 전이거나, 호출이 실패한 상태: 휴리스틱을 그대로 흘려보낸다.
+      this.options.onEntry({ t, analysis: heuristic, source: "heuristic", latencyMs: null, error: null });
+    }
+
     if (!config) return;
     const due = this.lastVlmAt === null || now - this.lastVlmAt >= this.vlmIntervalMs;
     if (!due || this.vlmInFlight) return;
@@ -269,6 +289,8 @@ export class LivePipeline {
       source: "vlm" | "vlm+embedding",
       error: string | null,
     ) => {
+      // 다음 틱부터 이 판정을 이어 쓴다(그 사이 프레임을 휴리스틱이 다르게 봐도 화면은 그대로).
+      this.lastVlm = { analysis, source };
       this.options.onEntry({
         t,
         analysis,
@@ -282,10 +304,6 @@ export class LivePipeline {
       const judgement = await this.request(config, dataUrl, baselineDataUrl);
       if (this.stopped) return;
       this.options.onVlmError?.(null);
-
-      // 1초 휴리스틱 항목이 같은 결론을 이어 가도록 마지막 pot_present를 기억한다.
-      this.lastPotPresent = judgement.potPresent !== false;
-      this.lastNoPotCaption = judgement.potPresent === false ? noPotCaption(judgement) : null;
 
       // VLM이 ROI에서 조리 용기를 찾지 못했으면(pot_present=false) 5단계·임베딩 판정을 돌리지 않고
       // 미탐지 한 건만 남긴다. VLM이 실제로 본 장면 문장은 캡션 로그에 그대로 보인다.
@@ -327,7 +345,8 @@ export class LivePipeline {
       }
     } catch (error: unknown) {
       if (this.stopped) return;
-      // VLM 자체가 실패하면 휴리스틱 결과가 계속 흐른다.
+      // VLM 자체가 실패하면 들고 있던 판정을 버리고 다음 틱부터 휴리스틱 결과가 흐른다.
+      this.lastVlm = null;
       this.options.onVlmError?.(messageOf(error));
     } finally {
       this.vlmInFlight = false;
@@ -411,31 +430,6 @@ export function mergeNoPot(judgement: VlmJudgement, heuristic: LiveAnalysis): Li
     captionEn: caption.en,
     potPresent: false,
     basis: NO_POT_TEXT.basis,
-    hold: false,
-    hint: undefined,
-    embeddingTop: undefined,
-    similarities: undefined,
-  };
-}
-
-/**
- * 다음 VLM 응답을 기다리는 동안(1초 틱) 직전 미탐지 판정을 이어 간다.
- * 픽셀만 본 이 프레임이 낸 S0 문장 대신 직전 VLM이 본 장면 문장을 유지하고,
- * 근거 줄에는 그 사실을 밝힌다.
- */
-export function mergeNoPotHold(
-  heuristic: LiveAnalysis,
-  caption: { ko: string; en: string },
-): LiveAnalysis {
-  return {
-    ...heuristic,
-    state: "S0",
-    risk: 0,
-    probs: noPotProbs(),
-    captionKo: caption.ko,
-    captionEn: caption.en,
-    potPresent: false,
-    basis: `${NO_POT_TEXT.basis} · 다음 VLM 응답 전까지 직전 판정 유지(이 1초 프레임은 픽셀만 봄)`,
     hold: false,
     hint: undefined,
     embeddingTop: undefined,

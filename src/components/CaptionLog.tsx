@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 
-import { NO_POT, NO_POT_TEXT, STATE_ORDER, STATES } from "@/lib/config";
+import { NO_POT, NO_POT_TEXT, STATE_ORDER, STATES, FRAME_SAMPLE } from "@/lib/config";
 import { describeEvidence, liveSourceLabel } from "@/lib/evidence";
 import { isNoPot } from "@/lib/potState";
 import { formatClock, formatLatency } from "@/lib/util";
@@ -18,7 +18,7 @@ export function CaptionLog() {
   const logs = useSessionStore((s) => s.logs);
   const roiPreview = useSessionStore((s) => s.roiPreview);
   const lastSampleAt = useSessionStore((s) => s.lastSampleAt);
-  const analysisFps = useSessionStore((s) => s.settings.analysisFps);
+  const analysisIntervalSec = useSessionStore((s) => s.settings.analysisIntervalSec);
   const vlm = useSessionStore((s) => s.vlm);
   const vlmError = useSessionStore((s) => s.vlmError);
   const embeddingError = useSessionStore((s) => s.embeddingError);
@@ -42,7 +42,7 @@ export function CaptionLog() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-bold text-slate-800">캡션 로그 (근거)</h2>
           <p className="text-[10px] text-slate-400">
-            ROI 크롭 미리보기(64px) · 샘플링 {analysisFps}fps ·
+            ROI 크롭 미리보기(64px) · 샘플링 {FRAME_SAMPLE.fps}fps · 분석 {analysisIntervalSec}초마다 ·
             {lastSampleAt
               ? ` 마지막 ${new Date(lastSampleAt).toLocaleTimeString("ko-KR", { hour12: false })}`
               : " 프레임 없음"}

@@ -171,14 +171,14 @@ export function SettingsPanel() {
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">분석</h3>
             <NumberField
-              id="analysisFps"
-              label="프레임 샘플링 주기"
-              hint="영상에서 초당 몇 장을 꺼낼지입니다. VLM 호출은 이와 별개로 2.5초에 한 번만 됩니다."
-              value={settings.analysisFps}
-              min={SETTINGS_BOUNDS.analysisFps.min}
-              max={SETTINGS_BOUNDS.analysisFps.max}
-              unit="fps"
-              onChange={(value) => updateSettings({ analysisFps: value })}
+              id="analysisInterval"
+              label="분석 주기"
+              hint="몇 초마다 ROI 한 장을 분석할지입니다. VLM도 같은 주기로 호출합니다(짧을수록 반응이 빠르고 호출 비용이 늘어납니다)."
+              value={settings.analysisIntervalSec}
+              min={SETTINGS_BOUNDS.analysisIntervalSec.min}
+              max={SETTINGS_BOUNDS.analysisIntervalSec.max}
+              unit="초"
+              onChange={(value) => updateSettings({ analysisIntervalSec: value })}
             />
             <NumberField
               id="chartWindow"
@@ -440,7 +440,7 @@ export function SettingsPanel() {
                   {vlm.provider === "none"
                     ? "지금은 키 없이 브라우저 안 휴리스틱으로만 판정합니다."
                     : vlm.apiKey.trim()
-                      ? "2.5초마다 ROI 크롭을 보내 캡션을 받고, 그 문장을 의미 임베딩으로 5개 상태와 비교해 판정합니다."
+                      ? `${settings.analysisIntervalSec}초마다 ROI 크롭을 보내 캡션을 받고, 그 문장을 의미 임베딩으로 5개 상태와 비교해 판정합니다.`
                       : "키를 넣으면 다음 분석 틱부터 VLM+임베딩을 함께 씁니다."}
                 </span>
               </div>

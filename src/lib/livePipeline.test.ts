@@ -124,6 +124,8 @@ function build(options: {
   onVlmError?: (message: string | null) => void;
   onEmbeddingError?: (message: string | null) => void;
   videoSeconds?: number | null;
+  intervalMs?: number;
+  vlmIntervalMs?: number;
 }) {
   const entries: LiveEntry[] = [];
   const errors: Array<string | null> = [];
@@ -151,6 +153,9 @@ function build(options: {
     now: () => now,
     request,
     requestEmbedding,
+    // 지정하지 않으면 config의 기본값(분석 3초·VLM 3초)을 쓴다.
+    intervalMs: options.intervalMs,
+    vlmIntervalMs: options.vlmIntervalMs,
   });
   return {
     pipeline,
@@ -167,14 +172,14 @@ function build(options: {
 }
 
 describe("실시간 분석 파이프라인", () => {
-  it("1초마다 휴리스틱 결과를 한 건씩 남긴다", async () => {
+  it("설정한 분석 주기(기본 3초)마다 휴리스틱 결과를 한 건씩 남긴다", async () => {
     const { pipeline, entries, advance } = build({ vlm: null });
     await pipeline.tick();
-    advance(1000);
+    advance(3000);
     await pipeline.tick();
 
     expect(entries).toHaveLength(2);
-    expect(entries.map((entry) => entry.t)).toEqual([0, 1]);
+    expect(entries.map((entry) => entry.t)).toEqual([0, 3]);
     expect(entries.every((entry) => entry.source === "heuristic")).toBe(true);
     expect(entries[0].latencyMs).toBeNull();
   });
@@ -192,7 +197,7 @@ describe("실시간 분석 파이프라인", () => {
     expect(entries[1].latencyMs).not.toBeNull();
   });
 
-  it("2.5초 안에는 VLM을 다시 부르지 않는다", async () => {
+  it("분석 주기(3초) 안에는 VLM을 다시 부르지 않는다", async () => {
     const { pipeline, advance, request } = build({ vlm: CONFIG });
     await pipeline.tick();
     await flush();
@@ -396,7 +401,7 @@ describe("실시간 분석 파이프라인", () => {
     expect(log.potPresent).toBe(false);
   });
 
-  it("미탐지 뒤 다음 VLM 응답 전까지 1초 휴리스틱 항목도 미탐지로 이어 준다", async () => {
+  it("미탐지 판정도 다음 VLM 응답 전까지 그대로 이어진다", async () => {
     const { pipeline, entries, advance } = build({
       vlm: CONFIG,
       request: async () => NO_POT_JUDGEMENT,
@@ -404,16 +409,17 @@ describe("실시간 분석 파이프라인", () => {
     await pipeline.tick();
     await flush();
     advance(1000);
-    await pipeline.tick(); // 2.5초 간격이라 VLM은 아직 부르지 않고 휴리스틱만 남는다
+    await pipeline.tick(); // 주기가 3초라 VLM은 아직 부르지 않고 직전 판정만 이어진다
     await flush();
 
     expect(entries).toHaveLength(3);
     const held = entries[2];
-    expect(held.source).toBe("heuristic");
+    // 미탐지는 VLM이 본 장면 설명을 그대로 이어 간다(휴리스틱 S0 문장으로 갈아타지 않는다).
+    expect(held.source).toBe("vlm");
+    expect(held.carried).toBe(true);
     expect(held.analysis.potPresent).toBe(false);
     expect(held.analysis.risk).toBe(0);
     expect(held.analysis.captionKo).toBe(NO_POT_JUDGEMENT.captionKo);
-    expect(held.analysis.basis).toContain("직전 판정 유지");
   });
 
   it("영상 재생 위치를 주면 t가 그 위치를 따른다(탐색 바와 같은 축)", async () => {
@@ -441,6 +447,114 @@ describe("실시간 분석 파이프라인", () => {
     expect(log.analyzer).toBe("heuristic");
     expect(log.state).toBe(entries[0].analysis.state);
     expect(log.captionKo).toBe(entries[0].analysis.captionKo);
+  });
+});
+
+describe("VLM 판정 유지(상태 깜박임 방지)", () => {
+  it("VLM 응답 뒤 다음 응답 전까지는 휴리스틱 대신 그 판정을 이어 쓴다", async () => {
+    const { pipeline, entries, advance } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      intervalMs: 1000,
+      vlmIntervalMs: 3000,
+    });
+    await pipeline.tick(); // 첫 틱: 아직 VLM 응답 전이라 휴리스틱
+    await flush();
+    const vlmEntry = entries[1];
+    expect(vlmEntry.source).toBe("vlm+embedding");
+    expect(vlmEntry.analysis.state).toBe("S3");
+
+    advance(1000);
+    await pipeline.tick(); // 다음 VLM 응답 전 중간 틱
+    await flush();
+
+    const held = entries[2];
+    expect(held.carried).toBe(true);
+    expect(held.source).toBe("vlm+embedding");
+    // 이 프레임의 휴리스틱(잔잔한 화면 → S0)으로 갈아타지 않고, 판정 전체를 그대로 이어 쓴다.
+    expect(held.analysis.state).toBe(vlmEntry.analysis.state);
+    expect(held.analysis.risk).toBe(vlmEntry.analysis.risk);
+    expect(held.analysis.confidence).toBe(vlmEntry.analysis.confidence);
+    expect(held.analysis.probs).toEqual(vlmEntry.analysis.probs);
+    expect(held.analysis.captionKo).toBe(vlmEntry.analysis.captionKo);
+    expect(held.analysis.evidence).toEqual(vlmEntry.analysis.evidence);
+    expect(held.analysis.basis).toBe(vlmEntry.analysis.basis);
+    // 휴리스틱 항목은 첫 틱 하나뿐이다(그 뒤로는 섞이지 않는다).
+    expect(entries.filter((entry) => entry.source === "heuristic")).toHaveLength(1);
+  });
+
+  it("기본 설정(3초)에서는 VLM 호출 직전 틱도 휴리스틱으로 되돌아가지 않는다", async () => {
+    const { pipeline, entries, advance } = build({ vlm: CONFIG });
+    await pipeline.tick();
+    await flush();
+    expect(entries[1].analysis.state).toBe("S3");
+
+    advance(3000);
+    await pipeline.tick(); // 같은 틱에서 VLM을 다시 부르지만, 그 전에 이어 받은 판정을 남긴다
+    const held = entries[2];
+    expect(held.carried).toBe(true);
+    expect(held.source).toBe("vlm");
+    expect(held.analysis.state).toBe("S3");
+    await flush();
+  });
+
+  it("VLM 호출이 실패하면 들고 있던 판정을 버리고 휴리스픽으로 바로 돌아간다", async () => {
+    let calls = 0;
+    const { pipeline, entries, errors, advance } = build({
+      vlm: CONFIG,
+      intervalMs: 1000,
+      vlmIntervalMs: 1000,
+      request: async () => {
+        calls += 1;
+        if (calls === 1) return JUDGEMENT;
+        throw new Error("HTTP 500");
+      },
+    });
+    await pipeline.tick();
+    await flush();
+    expect(entries.at(-1)!.analysis.state).toBe("S3");
+
+    advance(1000);
+    await pipeline.tick(); // 이 틱은 아직 S3을 이어 쓰고, 같은 틱의 VLM 호출이 실패한다
+    await flush();
+    expect(errors.at(-1)).toContain("500");
+    expect(entries.at(-1)!.analysis.state).toBe("S3");
+
+    advance(1000);
+    await pipeline.tick(); // 실패 뒤 첫 틱: 휴리스틱 폴백
+    await flush();
+    const fallback = entries.at(-1)!;
+    expect(fallback.source).toBe("heuristic");
+    expect(fallback.carried).toBeUndefined();
+    expect(fallback.analysis.state).not.toBe("S3");
+  });
+
+  it("reset()·resetAnalyzer()는 들고 있던 VLM 판정을 지운다", async () => {
+    const { pipeline, entries, advance } = build({
+      vlm: CONFIG,
+      intervalMs: 1000,
+      vlmIntervalMs: 10000,
+    });
+    await pipeline.tick();
+    await flush();
+    expect(entries.at(-1)!.analysis.state).toBe("S3");
+
+    const beforeReset = entries.length;
+    pipeline.reset();
+    advance(1000);
+    await pipeline.tick();
+    expect(entries[beforeReset].source).toBe("heuristic");
+    expect(entries[beforeReset].carried).toBeUndefined();
+    await flush();
+
+    // resetAnalyzer도 같은 방식으로 지운다(탐색 바로 재생 위치를 옮길 때).
+    const beforeSeek = entries.length;
+    pipeline.resetAnalyzer();
+    advance(1000);
+    await pipeline.tick();
+    expect(entries[beforeSeek].source).toBe("heuristic");
+    expect(entries[beforeSeek].carried).toBeUndefined();
+    await flush();
   });
 });
 
