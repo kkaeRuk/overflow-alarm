@@ -2,14 +2,19 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createMockRemoteAlertAdapter } from "@/lib/adapters/remoteAlert";
-import type { StateCode } from "@/lib/types";
+import type { LiveSource, StateCode } from "@/lib/types";
 import { useRemoteAlertSender } from "@/lib/useRemoteAlertSender";
 import { useSessionStore } from "@/store/session";
 
 const PROBS = { S0: 0.05, S1: 0.1, S2: 0.7, S3: 0.1, S4: 0.05 } as Record<StateCode, number>;
 
 /** 실시간(웹캠·파일) 로그 한 줄을 store에 밀어 넣는다. 화면과 같은 경로로 판정이 들어간다. */
-function pushState(state: StateCode, risk = 70, potPresent = true) {
+function pushState(
+  state: StateCode,
+  risk = 70,
+  potPresent = true,
+  analyzer: LiveSource = "heuristic",
+) {
   const t = 1;
   act(() => {
     useSessionStore.getState().pushLiveLog(
@@ -36,7 +41,7 @@ function pushState(state: StateCode, risk = 70, potPresent = true) {
         hold: false,
         captionLatencyMs: null,
         source: "live",
-        analyzer: "heuristic",
+        analyzer,
       },
       { t, state, risk, probs: PROBS, potPresent, hold: false },
       {
@@ -138,6 +143,42 @@ describe("원격 알림 송신", () => {
     const adapter = setup({ enabled: false });
     pushState("S2");
     expect(adapter.sent).toHaveLength(0);
+  });
+
+  it("실시간 판정이면 판정 출처를 함께 보낸다", async () => {
+    const adapter = setup();
+    pushState("S2", 64, true, "vlm+embedding");
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).toContain("판정 VLM + 임베딩");
+    expect(adapter.sent[0].message).toContain("웹캠");
+  });
+
+  it("휴리스틱 폴백이면 휴리스틱으로 보낸다", async () => {
+    const adapter = setup();
+    pushState("S3", 90, true, "heuristic");
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).toContain("판정 휴리스틱");
+  });
+
+  it("모의 세션 판정에는 판정 출처를 붙이지 않는다(모드로 밝힌다)", async () => {
+    const adapter = setup();
+    useSessionStore.setState({ mode: "mock" });
+    pushState("S2", 64, true, "heuristic");
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).toContain("· 모의");
+    expect(adapter.sent[0].message).not.toContain("판정 ");
+  });
+
+  it("샘플 타임라인 데모(모의 판정)에도 판정 출처를 붙이지 않는다", async () => {
+    const adapter = setup();
+    useSessionStore.setState({ mode: "sample", sampleLive: false });
+    pushState("S2", 64, true, "heuristic");
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).not.toContain("판정 ");
   });
 
   it("방 코드가 없으면 보내지 않는다", async () => {

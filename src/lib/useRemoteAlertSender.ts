@@ -61,6 +61,8 @@ export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAle
   const mode = useSessionStore((state) => state.mode);
   const latest = useSessionStore((state) => state.latest);
   const caption = useSessionStore((state) => state.latestCaption);
+  const liveSource = useSessionStore((state) => state.liveSource);
+  const sampleLive = useSessionStore((state) => state.sampleLive);
   const setStatus = useSessionStore((state) => state.setRemoteStatus);
 
   const lastSent = useRef<StateCode | null>(null);
@@ -100,7 +102,9 @@ export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAle
       captionKo: caption?.captionKo ?? "",
       sentAt: Date.now(),
       mode,
+      // 모의 세션·샘플 타임라인은 판정 자체가 모의 데이터라 판정 출처를 보내지 않는다(모드로 밝힌다).
+      judgeSource: mode === "mock" || (mode === "sample" && !sampleLive) ? null : liveSource,
     });
     void sendRemoteAlert(adapter, room, message, setStatus);
-  }, [adapter, caption, latest, mode, remote, setStatus]);
+  }, [adapter, caption, latest, liveSource, mode, remote, sampleLive, setStatus]);
 }

@@ -175,7 +175,7 @@ export function CaptionLog() {
                           <p className="mt-1 text-[10px] leading-snug text-slate-500">
                             VLM 힌트 {log.stateHint} · 임베딩 최상위 {log.embeddingTop ?? log.state}
                             {log.hold
-                              ? ` — 캡션·임베딩 불일치로 판정 보류(표시는 위험한 쪽 ${log.state})`
+                              ? ` — 캡션·임베딩 불일치로 판정 보류(표시 ${log.state})`
                               : ""}
                           </p>
                         ) : null}

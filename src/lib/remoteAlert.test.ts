@@ -8,6 +8,7 @@ import {
   formatClockOfDay,
   generateRoomCode,
   isValidRoomCode,
+  judgeSourceLabel,
   loadRemoteSettings,
   normalizeRoomCode,
   parseAlertMessage,
@@ -91,6 +92,26 @@ describe("본문 형식", () => {
     expect(text.split("\n")[1]).toBe("흰 거품이 냄비 벽을 타고 테두리까지 차올랐습니다.");
   });
 
+  it("판정 출처를 주면 첫 줄 끝에 `판정 …`으로 붙는다", () => {
+    const text = buildAlertMessage({
+      state: "S2",
+      risk: 61,
+      captionKo: "물이 팔팔 끓고 있습니다.",
+      sentAt,
+      mode: "webcam",
+      judgeSource: "vlm+embedding",
+    });
+
+    expect(text.split("\n")[0]).toBe(
+      "[S2] 팔팔 끓음 · 위험도 61 · 20:31:05 · 웹캠 · 판정 VLM + 임베딩",
+    );
+  });
+
+  it("판정 출처가 없으면(모의 데이터·옛 호출) 예전과 같은 머리말을 쓴다", () => {
+    const text = buildAlertMessage({ state: "S1", risk: 30, captionKo: "", sentAt, mode: "mock" });
+    expect(text).toBe("[S1] 예열(잔기포) · 위험도 30 · 20:31:05 · 모의");
+  });
+
   it("캡션이 없으면 첫 줄만 보낸다", () => {
     const text = buildAlertMessage({ state: "S0", risk: 10, captionKo: "", sentAt, mode: "webcam" });
     expect(text.split("\n")).toHaveLength(1);
@@ -137,6 +158,39 @@ describe("받은 메시지 파싱", () => {
     const parsed = parseAlertMessage(buildTestMessage(Date.now()), { id: "t1" });
     expect(parsed).toMatchObject({ kind: "test", state: null, labelKo: "테스트" });
     expect(parsed?.captionKo).toContain("연결이 정상");
+    expect(parsed?.judgeSource).toBeNull();
+  });
+
+  it("판정 출처를 다시 읽고, 모드(source)와 섮이지 않는다", () => {
+    const sentAt = new Date(2026, 10, 29, 20, 31, 5).getTime();
+    for (const [judgeSource, label] of [
+      ["vlm+embedding", "VLM + 임베딩"],
+      ["vlm", "VLM"],
+      ["heuristic", "휴리스틱"],
+    ] as const) {
+      const text = buildAlertMessage({
+        state: "S2",
+        risk: 61,
+        captionKo: "물이 팔팔 끓고 있습니다.",
+        sentAt,
+        mode: "webcam",
+        judgeSource,
+      });
+      const parsed = parseAlertMessage(text, { id: "j" });
+
+      expect(parsed?.judgeSource).toBe(judgeSource);
+      expect(judgeSourceLabel(parsed?.judgeSource)).toBe(label);
+      // 판정 출처가 모드 자리(source)를 밑앗지 않는다.
+      expect(parsed?.source).toBe("웹캠");
+    }
+  });
+
+  it("판정 출처가 없는 옛 메시지도 그대로 읽는다(judgeSource는 null)", () => {
+    const legacy = "[S3] 넘침 위험 · 위험도 92 · 20:31:05 · 파일\n거품이 차오릅니다.";
+    const parsed = parseAlertMessage(legacy, { id: "old" });
+
+    expect(parsed).toMatchObject({ state: "S3", risk: 92, source: "파일", judgeSource: null });
+    expect(judgeSourceLabel(parsed?.judgeSource)).toBe("-");
   });
 
   it("우리 형식이 아니어도 본문을 그대로 보여 준다", () => {

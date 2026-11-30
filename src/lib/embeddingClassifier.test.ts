@@ -114,6 +114,50 @@ describe("의미 임베딩 판정", () => {
   });
 });
 
+describe("근거 없는 상태 제외", () => {
+  it("S4를 빼면 남은 상태로 다시 판정하고 확률 합은 1로 유지한다", () => {
+    const result = classifyCaption(near("S4"), axisPrototypes(), {
+      hint: "S0",
+      exclude: { states: ["S4"], reason: "연기 없음·바닥 정상이라 탄화 근거가 없음" },
+    });
+
+    expect(result.state).not.toBe("S4");
+    expect(result.probs.S4).toBe(0);
+    expect(sumOf(result.probs)).toBeCloseTo(1, 3);
+    expect(result.basis).toContain("S4 제외");
+    expect(result.basis).toContain("연기 없음");
+    // 1위가 S4에서 S0으로 바뀌었으므로 S4 유사도는 그대로 남되 최종 판정에는 쓰이지 않는다.
+    expect(result.similarities.S4).toBeGreaterThan(result.similarities.S0);
+  });
+
+  it("빼고 나서도 위험한 후보가 남아 있으면 위험도를 낮추지 않는다", () => {
+    // 캡션이 S3에 가깝고 S4만 빠진 경우: 표시는 S3, 위험도는 그대로 높다.
+    const result = classifyCaption([0.1, 0.1, 0.1, 1, 1.3], axisPrototypes(), {
+      hint: "S2",
+      exclude: { states: ["S4"], reason: "연기 없음" },
+    });
+
+    expect(result.state).toBe("S3");
+    expect(result.risk).toBeGreaterThan(79);
+  });
+
+  it("다섯 상태를 모두 빼 달라는 요청은 무시한다", () => {
+    const result = classifyCaption(near("S4"), axisPrototypes(), {
+      exclude: { states: [...STATE_ORDER], reason: "전부" },
+    });
+
+    expect(result.state).toBe("S4");
+    expect(result.probs.S4).toBeGreaterThan(0);
+  });
+
+  it("S0 기준 문장이 물뿐 아니라 크림·국물 같은 액체도 덮는다", () => {
+    const variants = prototypeTextsFor("S0").join(" ");
+    for (const word of ["액체", "크림", "국물"]) {
+      expect(variants).toContain(word);
+    }
+  });
+});
+
 describe("프로토타입 임베딩 캐시", () => {
   const CONFIG: EmbeddingConfig = {
     provider: "openai",

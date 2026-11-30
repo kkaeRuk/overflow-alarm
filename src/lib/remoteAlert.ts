@@ -18,6 +18,31 @@ export const DEFAULT_REMOTE: RemoteSettings = { enabled: false, room: "", level:
 
 export const IDLE_REMOTE_STATUS: RemoteSendStatus = { kind: "idle", at: null, message: null };
 
+/**
+ * 보낸 화면의 판정 출처(분석 경로). 수신 탭이 이 값을 배지로 보여 준다.
+ * 2026-12-01 추가: 수신하는 쪽에서도 "이 판정이 VLM+임베딩인지, 휴리스틱 폴백인지" 를 알 수 있게 했다.
+ * 모의 데이터는 판정 출처 대신 모드(`모의`)로 이미 밝히므로 이 값에 넣지 않는다.
+ */
+export type AlertJudgeSource = "vlm+embedding" | "vlm" | "heuristic";
+
+export const JUDGE_SOURCE_LABELS: Record<AlertJudgeSource, string> = {
+  "vlm+embedding": "VLM + 임베딩",
+  vlm: "VLM",
+  heuristic: "휴리스틱",
+};
+
+const JUDGE_SOURCE_BY_LABEL = new Map<string, AlertJudgeSource>(
+  (Object.keys(JUDGE_SOURCE_LABELS) as AlertJudgeSource[]).map((code) => [
+    JUDGE_SOURCE_LABELS[code],
+    code,
+  ]),
+);
+
+/** 판정 출처 배지 문구. 값이 없으면(옛 송신기) `-`. */
+export function judgeSourceLabel(source: AlertJudgeSource | null | undefined): string {
+  return source ? JUDGE_SOURCE_LABELS[source] : "-";
+}
+
 /** 수신 화면이 보여 주는 한 건. ntfy 봉투(id·시각)와 우리 본문을 합친 것이다. */
 export interface ReceivedAlert {
   id: string;
@@ -29,6 +54,8 @@ export interface ReceivedAlert {
   captionKo: string;
   /** 보낸 화면의 모드 이름(모의·샘플·파일·웹캠). 모르면 null. */
   source: string | null;
+  /** 보낸 화면의 판정 출처(VLM + 임베딩·VLM·휴리스틱). 옛 형식·테스트 메시지면 null. */
+  judgeSource: AlertJudgeSource | null;
   /** ntfy 서버가 찍은 시각(ms). 없으면 받은 시각. */
   sentAt: number;
   receivedAt: number;
@@ -172,10 +199,12 @@ function modeLabel(mode: Mode | string): string {
 /**
  * 단계 변경 알림 본문. ntfy 앱 푸시에 그대로 보이는 문장이라 읽기 쉬운 한국어로 쓴다.
  *
- *   [S3] 넘침 위험 · 위험도 92 · 20:31:05 · 모의
+ *   [S3] 넘침 위험 · 위험도 92 · 20:31:05 · 파일 · 판정 VLM + 임베딩
  *   흰 거품이 냄비 벽을 타고 테두리까지 차올랐습니다.
  *
- * 첫 줄의 `·` 구분을 수신 탭이 다시 읽어 배지·위험도·시각을 채운다(parseAlertMessage).
+ * 첫 줄의 `·` 구분을 수신 탭이 다시 읽어 배지·위험도·시각·모드·판정 출처를 채운다(parseAlertMessage).
+ * `판정 …` 토큰은 2026-12-01에 더한 값이라, 옛 송신기가 보낸 본문에는 없고 옛 수신기는 그냥 모르는
+ * 토큰으로 지나간다(양쪽 모두 하위 호환).
  */
 export function buildAlertMessage(input: {
   state: StateCode;
@@ -183,10 +212,16 @@ export function buildAlertMessage(input: {
   captionKo: string;
   sentAt: number;
   mode: Mode;
+  /** 보낸 화면의 판정 출처. 모의 데이터이거나 아직 판정 경로가 없으면 생략한다. */
+  judgeSource?: AlertJudgeSource | null;
 }): string {
-  const head = `[${input.state}] ${STATES[input.state].labelKo} · 위험도 ${Math.round(
-    input.risk,
-  )} · ${formatClockOfDay(input.sentAt)} · ${modeLabel(input.mode)}`;
+  const head = [
+    `[${input.state}] ${STATES[input.state].labelKo}`,
+    `위험도 ${Math.round(input.risk)}`,
+    formatClockOfDay(input.sentAt),
+    modeLabel(input.mode),
+    ...(input.judgeSource ? [`판정 ${JUDGE_SOURCE_LABELS[input.judgeSource]}`] : []),
+  ].join(" · ");
   const caption = input.captionKo.trim();
   return caption ? `${head}\n${caption}` : head;
 }
@@ -224,6 +259,7 @@ export function parseAlertMessage(
       risk: null,
       captionKo: body,
       source: null,
+      judgeSource: null,
       sentAt,
       receivedAt,
     };
@@ -239,6 +275,7 @@ export function parseAlertMessage(
       risk: null,
       captionKo: captionKo || "테스트 알림",
       source: null,
+      judgeSource: null,
       sentAt,
       receivedAt,
     };
@@ -247,6 +284,7 @@ export function parseAlertMessage(
   const state = head[1] as StateCode;
   let risk: number | null = null;
   let source: string | null = null;
+  let judgeSource: AlertJudgeSource | null = null;
   for (const part of parts.slice(1)) {
     const riskMatch = /^위험도\s*(\d+)$/.exec(part);
     if (riskMatch) {
@@ -254,6 +292,12 @@ export function parseAlertMessage(
       continue;
     }
     if (/^\d{2}:\d{2}:\d{2}$/.test(part)) continue; // 시각은 ntfy 시각을 우선 쓴다
+    // 판정 출처는 모드와 헷갈리지 않게 `판정` 접두어로 구분한다(모르는 문구는 무시).
+    const judgeMatch = /^판정\s*(.+)$/.exec(part);
+    if (judgeMatch) {
+      judgeSource = JUDGE_SOURCE_BY_LABEL.get(judgeMatch[1].trim()) ?? null;
+      continue;
+    }
     if (!source) source = part;
   }
 
@@ -265,6 +309,7 @@ export function parseAlertMessage(
     risk,
     captionKo,
     source,
+    judgeSource,
     sentAt,
     receivedAt,
   };

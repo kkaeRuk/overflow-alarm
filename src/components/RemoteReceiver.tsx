@@ -18,13 +18,16 @@ import {
 } from "@/lib/adapters/remoteAlert";
 import { REMOTE, SPEECH, STATES, STATE_ALERTS } from "@/lib/config";
 import {
+  JUDGE_SOURCE_LABELS,
   copyToClipboard,
   currentAppUrl,
   formatClockOfDay,
   isValidRoomCode,
+  judgeSourceLabel,
   normalizeRoomCode,
   parseNtfyMessage,
   remoteReceiveUrl,
+  type AlertJudgeSource,
   type ReceivedAlert,
 } from "@/lib/remoteAlert";
 import {
@@ -44,6 +47,13 @@ const CONNECTION_TEXT: Record<Connection, string> = {
   connecting: "연결 중…",
   live: "수신 중",
   error: "연결 끊김",
+};
+
+/** 받은 알림의 판정 출처 배지 색(앱의 실시간 출처 배지와 같은 계열). */
+const JUDGE_SOURCE_CLASS: Record<AlertJudgeSource, string> = {
+  "vlm+embedding": "bg-indigo-100 text-indigo-900 ring-1 ring-indigo-300",
+  vlm: "bg-violet-100 text-violet-900 ring-1 ring-violet-300",
+  heuristic: "bg-slate-200 text-slate-700 ring-1 ring-slate-300",
 };
 
 function AlertRow({ alert }: { alert: ReceivedAlert }) {
@@ -68,6 +78,7 @@ function AlertRow({ alert }: { alert: ReceivedAlert }) {
         )}
       </span>
       <span className="min-w-0 flex-1 text-[11px] leading-snug text-slate-700">
+        {alert.judgeSource ? `${judgeSourceLabel(alert.judgeSource)} · ` : ""}
         {alert.risk !== null ? `위험도 ${alert.risk} · ` : ""}
         {alert.captionKo || alert.labelKo}
       </span>
@@ -286,6 +297,14 @@ export function RemoteReceiver({
               {latest.risk !== null ? (
                 <span className="font-semibold text-slate-800">위험도 {latest.risk}</span>
               ) : null}
+              {latest.judgeSource ? (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${JUDGE_SOURCE_CLASS[latest.judgeSource]}`}
+                  title="보낸 화면의 판정 경로"
+                >
+                  판정 출처 · {JUDGE_SOURCE_LABELS[latest.judgeSource]}
+                </span>
+              ) : null}
               <span className="ml-auto font-mono text-[10px] text-slate-500">
                 {formatClockOfDay(latest.sentAt)}
                 {latest.source ? ` · ${latest.source}` : ""}
@@ -347,8 +366,8 @@ export function RemoteReceiver({
           </p>
         ) : null}
         <p className="text-slate-500">
-          보내는 것은 단계·위험도·캡션 문장뿐이고 사진·영상은 보내지 않습니다. 방 코드는 아는
-          사람이 구독할 수 있으니 시연 뒤에는 새 코드로 바꾸세요.
+          보내는 것은 단계·위험도·판정 출처·캡션 문장뿐이고 사진·영상은 보내지 않습니다. 방 코드는
+          아는 사람이 구독할 수 있으니 시연 뒤에는 새 코드로 바꾸세요.
         </p>
       </footer>
     </section>

@@ -14,6 +14,7 @@ import { HEURISTIC, NO_POT_TEXT, VLM } from "./config";
 import {
   PrototypeEmbeddingCache,
   classifyCaption,
+  type ClassificationExclusion,
   type EmbeddingClassification,
   type EmbeddingRequester,
 } from "./embeddingClassifier";
@@ -367,8 +368,34 @@ export class LivePipeline {
     if (captionVector.length !== prototypeDim) {
       throw new Error("캡션 임베딩과 프로토타입 임베딩의 차원이 다릅니다.");
     }
-    return classifyCaption(captionVector, prototypes, { hint: judgement.state });
+    // VLM이 "연기 없음 + 냄비 바닥 정상"이라고 적었는데 문장 임베딩만 S4를 1등으로 뽑는 경우를 막는다.
+    const exclusion = ungroundedS4(judgement);
+    return classifyCaption(
+      captionVector,
+      prototypes,
+      exclusion ? { hint: judgement.state, exclude: exclusion } : { hint: judgement.state },
+    );
   }
+}
+
+/**
+ * VLM이 적은 근거가 탄화(S4)를 뒷받침하지 않는 응답인지. 그러면 그 응답의 임베딩 판정에서 S4를
+ * 후보에서 뺀다(embeddingClassifier의 `exclude`).
+ *
+ * 2026-12-01 사용자 지적: "냄비 안에 크림이 부어지고 있습니다" 같은 잔잔한 캡션에서 VLM은 S0(연기 없음,
+ * 바닥 정상)이라고 했는데 문장 임베딩만 S4와 가까워 탄화 위험 경보가 떴다. 문장 모양만으로는 S4 근거가
+ * 될 수 없으므로, 연기와 바닥 변화가 모두 없다고 적힌 응답에서는 S4를 최종 상태로 쓰지 않는다.
+ *
+ * 진짜 탄화는 그대로 둔다: 연기가 보이거나(smoke.present=true), 바닥이 검어졌다(darkening·blackened)고
+ * 적혔으면 제외하지 않는다. VLM 스스로 S4라고 한 응답도 여기서 건드리지 않는다(그런 모순은 기준 프레임
+ * 비교 중에만 `applyBaselineS4Guard`가 다룬다).
+ */
+export function ungroundedS4(judgement: VlmJudgement): ClassificationExclusion | null {
+  if (judgement.potPresent === false) return null;
+  if (judgement.state === "S4") return null;
+  if (judgement.evidence.smoke.present) return null;
+  if (judgement.evidence.potBottom !== "normal") return null;
+  return { states: ["S4"], reason: "VLM 근거에 연기가 없고 냄비 바닥도 정상이라 탄화 근거가 없음" };
 }
 
 /**

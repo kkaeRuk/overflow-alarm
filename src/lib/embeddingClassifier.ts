@@ -6,6 +6,12 @@
 // 캡션 문장은 그 변화를 흡수하고 상태의 의미만 남긴다. 그래서 카메라가 바뀌어도
 // 기준 문장 5개만으로 같은 판정 축을 쓸 수 있다.
 //
+// 근거 없는 상태 제외(exclude): 이번 프레임의 VLM 근거가 뒷받침하지 않는 상태는 후보에서 빼고
+// 남은 상태로 확률을 다시 만든다. 지금은 S4 하나만 쓴다 — 예를 들어 VLM이 `smoke.present=false`,
+// `potBottom="normal"`이라고 적었는데 "냄비 안에 크림이 부어지고 있습니다" 같은 잔잔한 캡션의 문장
+// 임베딩만 S4와 가까워 1위가 되는 일이 있었다(2026-12-01 사용자 지적). 근거가 없는데 문장 모양만
+// 비슷해 탄화 경보를 띄우지 않도록, 제외한 뒤의 1위로 판정하고 근거 줄에 제외 사실을 남긴다.
+//
 // 판정 보류(hold): VLM이 말한 state_hint와 임베딩 최상위 상태가 다르면 uncertain으로 표시하고
 // 두 후보의 근거(5개 상태 유사도·확률)를 화면에 함께 보여 준다.
 //  - 두 후보 중 하나라도 위험 단계(S3·S4)면 화면 상태를 위험한 쪽으로 올린다. 소리로 경고를
@@ -45,9 +51,21 @@ export interface EmbeddingClassification {
   basis: string;
 }
 
+export interface ClassificationExclusion {
+  /** 후보에서 뺄 상태(지금은 S4 하나) */
+  states: StateCode[];
+  /** 근거 줄에 붙이는 짧은 사유(예: "연기 없음·냄비 바닥 정상이라 탄화 근거가 없음") */
+  reason: string;
+}
+
 export interface ClassifyOptions {
   /** VLM이 말한 상태 힌트 */
   hint?: StateCode;
+  /**
+   * 이번 프레임의 VLM 근거가 뒷받침하지 않아 후보에서 뺄 상태.
+   * 뺀 상태의 확률은 0으로 두고 남은 상태로 softmax를 다시 만든다(확률 합은 그대로 1).
+   */
+  exclude?: ClassificationExclusion;
   /** softmax 온도(기본: config.SOFTMAX_TAU) */
   tau?: number;
   /** 상태별 위험도 가중치(기본: config.EMBEDDING_RISK_WEIGHTS) */
@@ -103,13 +121,26 @@ export function classifyCaption(
     similarities[code] = round(cosineSimilarity(captionVector, prototypes[code]), 4);
   }
 
+  // VLM 근거가 뒷받침하지 않는 상태는 후보에서 뺀다(전부 빼는 요청은 무시한다).
+  const requested = (options.exclude?.states ?? []).filter((code) => STATE_ORDER.includes(code));
+  const excluded =
+    requested.length > 0 && requested.length < STATE_ORDER.length ? requested : [];
+  const candidates =
+    excluded.length > 0 ? STATE_ORDER.filter((code) => !excluded.includes(code)) : STATE_ORDER;
+  // 제외하기 전 1위 — 근거 줄에 "무엇을 왜 뺐는지" 남기려고 따로 잰다.
+  const rankBefore = [...STATE_ORDER].sort((a, b) => similarities[b] - similarities[a])[0];
+  const excludedTop = excluded.includes(rankBefore) ? rankBefore : null;
+
   const tau = options.tau ?? SOFTMAX_TAU;
   const rawProbs = softmax(
-    STATE_ORDER.map((code) => similarities[code]),
+    candidates.map((code) => similarities[code]),
     tau,
   );
   const probs = {} as Record<StateCode, number>;
-  STATE_ORDER.forEach((code, index) => {
+  STATE_ORDER.forEach((code) => {
+    probs[code] = 0;
+  });
+  candidates.forEach((code, index) => {
     probs[code] = round(rawProbs[index], 4);
   });
   const top = topState(probs);
@@ -135,10 +166,26 @@ export function classifyCaption(
     if (!isDanger(state) && !isDanger(hint)) risk = Math.min(risk, cap);
   }
 
-  const top2 = [...STATE_ORDER].sort((a, b) => probs[b] - probs[a]).slice(0, 2);
-  const basis = hold
-    ? `VLM 힌트 ${hint}와 임베딩 최상위 ${top}가 달라 판정 보류 · 표시는 위험한 쪽 ${state} · 근접 2위 ${top2[1]} ${(probs[top2[1]] * 100).toFixed(0)}%`
-    : `임베딩 최상위 ${top} ${(probs[top] * 100).toFixed(0)}%(유사도 ${similarities[top].toFixed(3)}) · 2위 ${top2[1]} ${(probs[top2[1]] * 100).toFixed(0)}%`;
+  // 근거 없는 상태를 빼고 나니 1위가 바뀐 경우, 그 순위 자체를 그 프레임에 대해서는 믿기 어렵다.
+  // VLM이 근거와 함께 적은 힌트가 후보에 남아 있으면 화면 표시는 그 힌트로 둔다
+  // (힌트가 위험 단계면 위 규칙이 이미 그쪽으로 올려 두었다).
+  if (excludedTop && hint !== undefined && !excluded.includes(hint) && !isDanger(state)) {
+    state = hint;
+  }
+
+  const top2 = [...candidates].sort((a, b) => probs[b] - probs[a]).slice(0, 2);
+  const second = top2.length > 1 ? `${top2[1]} ${(probs[top2[1]] * 100).toFixed(0)}%` : null;
+  let basis = hold
+    ? `VLM 힌트 ${hint}와 임베딩 최상위 ${top}가 달라 판정 보류 · 표시는 ${
+        isDanger(hint) || isDanger(top) ? "위험한 쪽 " : ""
+      }${state}${second ? ` · 근접 2위 ${second}` : ""}`
+    : `임베딩 최상위 ${top} ${(probs[top] * 100).toFixed(0)}%(유사도 ${similarities[top].toFixed(3)})${
+        second ? ` · 2위 ${second}` : ""
+      }`;
+  if (excludedTop && options.exclude) {
+    const kept = hint !== undefined && !excluded.includes(hint) ? `, 표시는 VLM 판정 ${hint}` : "";
+    basis += ` · 근거 없는 ${excludedTop} 제외(${options.exclude.reason}${kept})`;
+  }
 
   return {
     state,

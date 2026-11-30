@@ -88,6 +88,27 @@ describe("기준 프레임과 두 장 비교", () => {
     expect(VLM_PROMPT).toContain("pot_present는 Image 2(현재 프레임)만 보고");
   });
 
+  it("크림·우유·국물 같은 액체를 붓는 장면은 S0이고, 캡션에 단서를 빠뜨리지 않게 한다", () => {
+    // 액체 종류를 밝히고 기포·거품·수증기·연기·바닥 상태를 항상 적으라는 규칙
+    for (const word of ["크림", "우유", "국물", "액체"]) {
+      expect(VLM_PROMPT).toContain(word);
+    }
+    expect(VLM_PROMPT).toContain("기포 유무, 거품·액면 높이, 수증기·연기 유무, 냄비 바닥 상태");
+    // 흰 액체를 거품(S3)·탄화(S4)로 보지 않는다.
+    expect(VLM_PROMPT).toContain("S0(안전)다");
+    expect(VLM_PROMPT).toContain("액체를 붓는 동작만으로는 단계를 올리지 않는다");
+  });
+
+  it("캡션에 기준 프레임과 견주는 말을 쓰지 않게 한다(기준과 비슷하다 → S0 오독 방지)", () => {
+    // "바닥과 기준은 비슷하다"를 캡션에 적게 하면 임베딩이 변화 없음으로 읽어 S2를 S0로 뒤집었다(2026-12-01).
+    expect(VLM_PROMPT).toContain("'기준과 비슷하다', '기준 대비', '기준보다 검어졌다', '변화 없음'");
+    expect(VLM_PROMPT).toContain("기준 비교는 potBottom·smoke 판정에만 쓰는 내부 규칙이다");
+    // 캡션에는 지금 보이는 상태만 적게 한다.
+    expect(VLM_PROMPT).toContain("caption_ko에는 지금 화면에서 보이는 상태만 적는다");
+    // 예전에 캡션에 기준 비교를 지시하던 문장은 사라졌다.
+    expect(VLM_PROMPT).not.toContain("caption_ko에는 바닥이 '기준과 비슷하다'인지");
+  });
+
   it("OpenAI 요청은 기준 프레임을 Image 1로 먼저 넣는다", () => {
     const body = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL, BASELINE).body);
     const content = body.messages[1].content as Array<Record<string, unknown>>;

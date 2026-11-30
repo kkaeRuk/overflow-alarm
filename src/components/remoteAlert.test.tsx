@@ -98,6 +98,34 @@ describe("수신 탭", () => {
     expect(screen.queryByText("거품이 테두리까지 찼습니다")).toBeNull();
   });
 
+  it("받은 알림에 판정 출처 배지를 보여 준다(VLM + 임베딩)", () => {
+    const adapter = createMockRemoteAlertAdapter();
+    render(<RemoteReceiver adapter={adapter} />);
+
+    fireEvent.change(screen.getByLabelText("방 코드"), { target: { value: "pot-alarm-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "알림 수신 시작" }));
+    emit(
+      adapter,
+      "[S2] 팔팔 끓음 · 위험도 58 · 20:31:05 · 웹캠 · 판정 VLM + 임베딩\n물이 팔팔 끓습니다.",
+    );
+
+    expect(screen.getByText("판정 출처 · VLM + 임베딩")).toBeTruthy();
+    // 기록 줄에서도 같은 판정 출처를 볼 수 있고, 모드는 따로 남는다.
+    expect(screen.getAllByText(/VLM \+ 임베딩 ·/).length).toBeGreaterThan(0);
+  });
+
+  it("판정 출처가 없는 옛 형식 알림도 배지 없이 그대로 보여 준다", () => {
+    const adapter = createMockRemoteAlertAdapter();
+    render(<RemoteReceiver adapter={adapter} />);
+
+    fireEvent.change(screen.getByLabelText("방 코드"), { target: { value: "pot-alarm-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "알림 수신 시작" }));
+    emit(adapter, "[S2] 팔팔 끓음 · 위험도 58 · 20:31:05 · 웹캠\n물이 팔팔 끓습니다.");
+
+    expect(screen.getByText("위험도 58")).toBeTruthy();
+    expect(screen.queryByText(/^판정 출처 ·/)).toBeNull();
+  });
+
   it("테스트 메시지도 기록에 남긴다", () => {
     const adapter = createMockRemoteAlertAdapter();
     render(<RemoteReceiver adapter={adapter} />);

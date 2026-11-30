@@ -4,7 +4,7 @@ import type { EmbeddingConfig } from "@/lib/embeddingClient";
 import { STATE_ORDER } from "@/lib/config";
 import type { SampledFrame } from "@/lib/frame";
 import { prototypeTextsFor } from "@/lib/embeddingClassifier";
-import { LivePipeline, toLiveLog, type LiveEntry } from "@/lib/livePipeline";
+import { LivePipeline, toLiveLog, ungroundedS4, type LiveEntry } from "@/lib/livePipeline";
 import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
 import type { StateCode } from "@/lib/types";
 import type { VlmConfig, VlmJudgement } from "@/lib/vlmClient";
@@ -637,6 +637,128 @@ describe("기준 프레임(baseline) 비교", () => {
     pipeline.reset();
     expect(pipeline.baseline).toBeNull();
     expect(baselines.at(-1)).toBeNull();
+  });
+});
+
+describe("근거 없는 임베딩 S4 방지 (크림 붓기)", () => {
+  const F1 = "data:image/jpeg;base64,RjE=";
+
+  /**
+   * 사용자가 본 오분류: VLM은 S0(연기 없음·냄비 바닥 정상)이라고 적었는데,
+   * "냄비 안에 크림이 부어지고 있습니다" 캡션의 임베딩만 S4와 가까워 탄화 위험으로 튀었다.
+   */
+  const CREAM_JUDGEMENT: VlmJudgement = {
+    state: "S0",
+    risk: 10,
+    confidence: 0.8,
+    captionKo: "냄비 안에 크림이 부어지고 있습니다.",
+    captionEn: "Cream is being poured into the pot.",
+    evidence: {
+      ...EVIDENCE_BY_STATE.S0,
+      smoke: { present: false, color: "none" },
+      potBottom: "normal",
+    },
+    potPresent: true,
+  };
+
+  it("연기·바닥 탄화 근거가 없으면 임베딩이 S4를 1등으로 뽑아도 S4로 표시하지 않는다", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(120, F1)], // 기준 비교 전 한 장 판정에서도 막는다
+      request: async () => CREAM_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.source).toBe("vlm+embedding");
+    expect(entry.analysis.state).not.toBe("S4");
+    expect(entry.analysis.probs.S4).toBe(0);
+    expect(entry.analysis.risk).toBeLessThan(85);
+    expect(entry.analysis.basis).toContain("S4 제외");
+    expect(entry.analysis.basis).toContain("연기");
+    // 캡션은 VLM이 본 문장을 그대로 둔다(임베딩은 상태·확률만 바꿔다).
+    expect(entry.analysis.captionKo).toBe("냄비 안에 크림이 부어지고 있습니다.");
+  });
+
+  it("연기가 보이는 응답은 S4를 막지 않는다", async () => {
+    const smoking: VlmJudgement = {
+      ...CREAM_JUDGEMENT,
+      state: "S2",
+      evidence: {
+        ...EVIDENCE_BY_STATE.S4,
+        smoke: { present: true, color: "gray" },
+        potBottom: "darkening",
+      },
+    };
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(120, F1)],
+      request: async () => smoking,
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries.at(-1)!.analysis.state).toBe("S4");
+  });
+
+  it("연기가 없어도 바닥이 검어졌다(blackened)고 적혔으면 S4를 막지 않는다", async () => {
+    const charred: VlmJudgement = {
+      ...CREAM_JUDGEMENT,
+      state: "S1",
+      evidence: {
+        ...EVIDENCE_BY_STATE.S4,
+        smoke: { present: false, color: "none" },
+        potBottom: "blackened",
+      },
+    };
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(120, F1)],
+      request: async () => charred,
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries.at(-1)!.analysis.state).toBe("S4");
+  });
+
+  it("VLM 스스로 S4라고 한 응답은 이 규칙에서 건드리지 않는다(기준 비교 가드가 따로 다룬다)", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(120, F1)],
+      request: async () => SOOT_S4_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    expect(entries.at(-1)!.analysis.state).toBe("S4");
+  });
+
+  it("S4 제외 판단은 '연기 없음 + 바닥 정상 + VLM 비S4'일 때만 선다", () => {
+    expect(ungroundedS4(CREAM_JUDGEMENT)).not.toBeNull();
+    expect(
+      ungroundedS4({
+        ...CREAM_JUDGEMENT,
+        evidence: { ...CREAM_JUDGEMENT.evidence, smoke: { present: true, color: "gray" } },
+      }),
+    ).toBeNull();
+    expect(
+      ungroundedS4({
+        ...CREAM_JUDGEMENT,
+        evidence: { ...CREAM_JUDGEMENT.evidence, potBottom: "darkening" },
+      }),
+    ).toBeNull();
+    expect(ungroundedS4({ ...CREAM_JUDGEMENT, state: "S4" })).toBeNull();
+    expect(ungroundedS4({ ...CREAM_JUDGEMENT, potPresent: false })).toBeNull();
   });
 });
 
