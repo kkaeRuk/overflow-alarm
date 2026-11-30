@@ -636,3 +636,65 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   확인하지 못했다(코드 경로·단위 테스트만).
 - 수신 탭 발화는 임시 고유 토픽(`pot-alarm-speechcheck-2f9k`)으로 확인했고, 사용자의 기존 방 코드
   (`pot-alarm-6y69q8`)로는 시험 메시지를 보내지 않았다.
+
+## 2026-11-30 (8차) 갱신 — 자연스러운 여성 아나운서 톤 mp3 음성 안내
+
+요구: 아이폰에서 들은 기존 브라우저 TTS가 "기분 나쁘다"는 피드백에 따라, `speechSynthesis` 기본 음성
+대신 **미리 만든 자연스러운 한국어 여성 아나운서 톤 mp3**를 재생하고 gh-pages에 재배포.
+
+### 바꾼 것
+
+- `src/lib/config.ts`: `SPEECH.audio`(문구→mp3 경로: `s1`~`s4`, `recovered`, `enabled`, `test`).
+  음성은 `public/audio/*.mp3`, 문구는 기존 `SPEECH.lines`·`recoveredLine`·`enabledLine`·`testLine` 그대로.
+- `public/audio/*.mp3`(7개, 합계 173,664 B): `edge-tts`의 `ko-KR-SunHiNeural`, `rate=-4%`로 생성.
+  다시 만들려면 `pip install edge-tts` 후 `bash scripts/generate-speech.sh`(스크립트도 저장소에 포함).
+- `src/lib/speech.ts`: `Audio` 재생을 기본으로. mp3가 없는 문구·`play()` 거부·`Audio` 미지원(jsdom)이면
+  `speechSynthesis`로 폴백. 같은 `Audio` 요소를 계속 써서(문장마다 새 요소를 만들지 않음) iOS에서
+  한 번의 사용자 클릭으로 열린 잠금이 유지되게 했다. `unlock()`은 `enabled.mp3`를 볼륨 0으로 짧게
+  재생했다 멈춘다. 새 문장 전에는 `pause()` + `currentTime=0`과 `speechSynthesis.cancel()`을 함께 한다.
+  `speechAudioPath()`(문구→경로), `isAudioSupported()`·`isVoiceSupported()` 추가.
+- `src/components/SettingsPanel.tsx`: 안내 문구를 "미리 녹음한 한국어 안내 음성(재생 실패 시 브라우저 음성)"
+  으로 수정, 지원 판정을 `isVoiceSupported()`로 변경.
+- `src/lib/speech.test.ts`: mp3 경로 매핑, 파일 재생, 이전 재생 정지, 같은 파일 처음부터, 폴백(파일 없음·
+  `play()` 거부·`undefined` 반환), `cancel()`, `unlock()` 볼륨 0, jsdom no-op 테스트 10개 추가.
+- 문서: `README.md` 음성 안내 절, `CLAUDE.md` 현재 상태.
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npx tsc --noEmit` | **성공**(strict) |
+| `npm run lint` (`eslint`) | **통과, 0 problems** |
+| `npm test` (`vitest run`) | **273 tests passed / 18 files** (263 → 273, +10) |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, 정적 3페이지, `out/audio/*.mp3` 7개 포함 |
+| mp3 파일 검사 | 7개 모두 `MPEG ADTS, layer III, 48 kbps, 24 kHz, mono` · 2.64~6.00초 · 0바이트 없음 |
+
+**main / gh-pages**
+- main: `d8d8679` feat: 상태 안내 음성을 미리 만든 자연스러운 여성 아나운서 mp3로 교체
+- gh-pages: `51d0ec3` deploy: 자연스러운 여성 아나운서 mp3 음성 안내 (Pages build `built`, 20.3초)
+
+### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=12)
+
+`HTMLMediaElement.prototype.play`를 감싸 `{src, volume}`과 `playing`/`rejected` 결과만 기록했고,
+`speechSynthesis.speak`도 감싸 폴백 호출 여부를 함께 봤다(사이트 동작은 바꾸지 않음).
+
+| 확인 | 결과 |
+|---|---|
+| HTTP | `/overflow-alarm/audio/{s1..s4,recovered,enabled,test}.mp3` 모두 **200 / `audio/mp3`** |
+| 모의 S1 → S2 | `s1.mp3` → `s2.mp3` `play()` + `playing` (volume 1) |
+| 모의 S3·S4 | `s3.mp3`, `s4.mp3` `play()` + `playing` |
+| S4 → S0(탐색 바 45초 → 0초) | `recovered.mp3` `play()` + `playing` |
+| 상단 토글 켜기 | `enabled.mp3` `play()` + `playing` |
+| 설정 → 음성 테스트 | `test.mp3` `play()` + `playing` |
+| 폴백 | `speechSynthesis.speak` 호출 **0건**(mp3 재생이 모두 성공해 폴백을 타지 않음) |
+| 콘솔·리소스 | 오디오 요청 404 없음(미디어 범위 요청 `206`) |
+
+### 확인하지 못한 것 / 주의
+
+- **실제 소리와 억양은 이 환경에서 들어 보지 못했다.** 재생 호출과 `playing` 이벤트까지 확인했고,
+  음색은 `ko-KR-SunHiNeural` 샘플 기준이다. 아이폰 Safari에서 한 번 들어 보고 톤이 마음에 안 들면
+  `scripts/generate-speech.sh`의 `VOICE`(예: `ko-KR-JiMinNeural`, `ko-KR-SeoHyeonNeural`)와 `RATE`만
+  바꿔 다시 만들어 커밋하면 된다.
+- iOS Safari의 오디오 잠금 해제(같은 `Audio` 요소를 `unlock()`에서 볼륨 0으로 재생)는 실기기에서
+  확인하지 못했다(코드 경로·단위 테스트만). 토글·`알림 수신 시작` 클릭 안에서 실행된다.
+- iPhone 무음 모드에서는 재생되지 않는다(기존과 동일).
