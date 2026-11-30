@@ -12,7 +12,7 @@ import {
   remoteReceiveUrl,
 } from "@/lib/remoteAlert";
 import { sendTestAlert } from "@/lib/useRemoteAlertSender";
-import { isSpeechSupported, sharedSpeechAnnouncer } from "@/lib/speech";
+import { isVoiceSupported, sharedSpeechAnnouncer } from "@/lib/speech";
 import { defaultModel, type VlmProvider } from "@/lib/vlmClient";
 import { useSessionStore } from "@/store/session";
 
@@ -326,15 +326,15 @@ export function SettingsPanel() {
                 음성 테스트
               </button>
               <span className="text-[10px] text-slate-500">
-                {isSpeechSupported()
+                {isVoiceSupported()
                   ? "S1 예열·S2 끓음·S3 넘침·S4 탄화를 읽습니다. S0는 무음입니다."
-                  : "이 브라우저는 음성 합성을 지원하지 않아 조용히 넘어갑니다."}
+                  : "이 브라우저에서는 음성 안내를 재생할 수 없어 조용히 넘어갑니다."}
               </span>
             </div>
             <p className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-snug text-slate-600">
-              브라우저의 음성 합성(Web Speech API)을 씁니다. 소리 크기는 기기 볼륨을 따르고,
-              iPhone의 무음 모드에서는 들리지 않을 수 있습니다. 수신 탭에서는 받은 알림의 단계가
-              바뀔 때 읽고, `음소거`를 누르면 경고음과 음성 안내가 함께 꺼집니다.
+              미리 녹음한 한국어 안내 음성을 재생합니다(재생이 안 되면 브라우저 음성 합성으로 대신 읽습니다).
+              소리 크기는 기기 볼륨을 따르고, iPhone의 무음 모드에서는 들리지 않을 수 있습니다.
+              수신 탭에서는 받은 알림의 단계가 바뀔 때 읽고, `음소거`를 누르면 경고음과 음성 안내가 함께 꺼집니다.
             </p>
           </section>
 

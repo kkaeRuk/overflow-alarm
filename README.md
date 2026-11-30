@@ -14,7 +14,7 @@ npm install
 npm run dev        # http://localhost:3000
 npm run build      # 프로덕션 빌드 확인
 npm run lint       # ESLint
-npm test           # vitest (모의 세션·샘플 타임라인·탐색 바·ROI·휴리스틱·VLM 응답·임베딩 판정·음성 안내·화면 부품 263개)
+npm test           # vitest (모의 세션·샘플 타임라인·탐색 바·ROI·휴리스틱·VLM 응답·임베딩 판정·음성 안내·화면 부품 273개)
 ```
 
 VLM 키는 `.env`가 아니라 **앱의 설정 패널**에서 넣는다(브라우저 localStorage에만 저장).
@@ -130,8 +130,10 @@ pub/sub 릴레이 **`ntfy.sh`** 를 지난다(GitHub Pages 정적 사이트라 �
 
 ## 음성 안내 (한국어)
 
-판정 단계가 바뀔 때 브라우저 음성 합성(Web Speech API `speechSynthesis`)으로 한국어(`ko-KR`)로
-읽어 준다. 화면을 보고 있지 않아도 넘침·탄화를 알 수 있게 하려는 것이다.
+판정 단계가 바뀔 때 한국어 안내 음성으로 읽어 준다. 화면을 보고 있지 않아도 넘침·탄화를 알 수 있게
+하려는 것이다. 음성은 브라우저 내장 음성 합성 대신 **미리 만들어 둔 자연스러운 여성 아나운서 톤
+mp3**(`public/audio/*.mp3`, `ko-KR-SunHiNeural`)를 재생하고, 파일이 없거나 `play()`가 거부되면
+브라우저 음성 합성(Web Speech API `speechSynthesis`)으로 대신 읽는다.
 
 - **상단 `🔊 음성 켜짐` 토글**(모든 탭, 수신 탭 포함): 기본값 켜짐, 누르면 바로 끄고 켠다.
   켜는 클릭 안에서 `음성 안내를 켭니다`를 읽어 iOS Safari의 오디오 잠금도 함께 풀린다.
@@ -149,10 +151,15 @@ pub/sub 릴레이 **`ntfy.sh`** 를 지난다(GitHub Pages 정적 사이트라 �
   S2→S1(식어 내려오는 예열)은 읽지 않는다.
 - **수신 탭**: 받은 원격 알림의 단계가 바뀔 때 같은 문구를 읽는다(경고음이 먼저 울리고 0.5초 뒤
   발화). `음소거`는 경고음과 음성 안내를 함께 끈다.
-- **겹침 방지**: 새 문장을 말하기 전에 항상 `speechSynthesis.cancel()`로 이전 발화를 끊는다.
-  `speechSynthesis`가 없는 환경(SSR·jsdom·구형 브라우저)에서는 조용한 no-op이다.
-- **한계**: iPhone 무음 모드에서는 들리지 않고, 음성·억양은 기기의 음성 팩을 따른다. 처음 발화는
-  사용자 클릭(토글·`알림 수신 시작`) 뒤에만 열린다(브라우저 자동재생 정책).
+- **겹침 방지**: 새 문장을 재생하기 전에 항상 재생 중인 음성을 멈추고(`pause()` + `currentTime = 0`)
+  브라우저 발화도 `cancel()`로 끊는다. `Audio`도 `speechSynthesis`도 없는 환경(SSR·jsdom·구형
+  브라우저)에서는 조용한 no-op이다.
+- **음성 파일 다시 만들기**: 문구는 `src/lib/config.ts`의 `SPEECH`에만 있다. 문구를 바꾸면
+  `pip install edge-tts` 후 `bash scripts/generate-speech.sh`로 `public/audio/*.mp3`를 다시 만들고
+  함께 커밋한다(음성 `ko-KR-SunHiNeural`, 속도 -4%).
+- **한계**: iPhone 무음 모드에서는 들리지 않는다. 처음 재생은 사용자 클릭(토글·`알림 수신 시작`)
+  뒤에만 열린다(브라우저 자동재생 정책). 재생이 막히는 브라우저에서는 기기 음성 팩의 합성 음성으로
+  넘어가므로 억양이 기기마다 다를 수 있다.
 
 ## 아직 안 되는 것 (3단계 이후)
 

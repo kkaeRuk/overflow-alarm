@@ -206,6 +206,22 @@ export const SPEECH = {
   volume: 1,
   /** 단계별 문구. S0(안전)은 문구가 없다(아래 recoveredLine만 조건부로 쓴다). */
   lines: SPEECH_LINES,
+  /**
+   * 미리 만들어 둔 안내 음성(mp3, `public/audio/`). 브라우저 내장 TTS 대신 이 파일을 재생한다.
+   * `scripts/generate-speech.sh`로 다시 만들 수 있고, 파일이 없거나 재생이 거부되면
+   * 브라우저 음성 합성으로 넘어간다.
+   */
+  audio: {
+    lines: {
+      S1: "/audio/s1.mp3",
+      S2: "/audio/s2.mp3",
+      S3: "/audio/s3.mp3",
+      S4: "/audio/s4.mp3",
+    },
+    recovered: "/audio/recovered.mp3",
+    enabled: "/audio/enabled.mp3",
+    test: "/audio/test.mp3",
+  },
   /** 위험 단계(S3·S4)에서 S0로 내려왔을 때만 한 마디. */
   recoveredLine: "정상 상태로 돌아왔습니다.",
   /** 토글을 켤 때(iOS Safari는 사용자 클릭 안의 첫 발화로 오디오 잠금이 풀린다). */

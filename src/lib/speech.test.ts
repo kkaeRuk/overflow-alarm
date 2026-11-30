@@ -3,15 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SPEECH } from "@/lib/config";
 import {
   createSpeechAnnouncer,
+  isAudioSupported,
   isSpeechSupported,
   isUrgentState,
+  isVoiceSupported,
   loadSpeechEnabled,
   makeSpeechAnnouncer,
   saveSpeechEnabled,
   setSharedSpeechAnnouncer,
   sharedSpeechAnnouncer,
   shouldAnnounce,
+  speechAudioPath,
   speechLineFor,
+  type AudioHandle,
 } from "@/lib/speech";
 
 /** 발화 순서를 기록하는 가짜 speechSynthesis. */
@@ -35,6 +39,25 @@ function makeFakeSynth() {
 function makeUtterance(text: string) {
   return { text, lang: "", rate: 1, pitch: 1, volume: 1, voice: null } as unknown as
     SpeechSynthesisUtterance;
+}
+
+/** 재생·정지 호출을 기록하는 가짜 Audio 요소. */
+function makeFakeAudio(playImpl: () => Promise<void> | void = () => Promise.resolve()) {
+  const calls: string[] = [];
+  const audio: AudioHandle = {
+    src: "",
+    volume: 1,
+    currentTime: 0,
+    play: () => {
+      calls.push("play");
+      return playImpl();
+    },
+    pause: () => {
+      calls.push("pause");
+    },
+    canPlayType: () => "probably",
+  };
+  return { audio, calls };
 }
 
 describe("음성 안내 문구 선택", () => {
@@ -169,6 +192,134 @@ describe("발화기", () => {
     expect(() => {
       announcer.unlock();
       announcer.announce("테스트");
+      announcer.cancel();
+      announcer.dispose();
+    }).not.toThrow();
+  });
+});
+
+describe("미리 만든 안내 음성(mp3)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("문구마다 맞는 mp3 경로를 돌려주고, 모르는 문구는 null이다", () => {
+    expect(speechAudioPath(SPEECH.lines.S1)).toBe(SPEECH.audio.lines.S1);
+    expect(speechAudioPath(SPEECH.lines.S3)).toBe(SPEECH.audio.lines.S3);
+    expect(speechAudioPath(SPEECH.recoveredLine)).toBe(SPEECH.audio.recovered);
+    expect(speechAudioPath(SPEECH.enabledLine)).toBe(SPEECH.audio.enabled);
+    expect(speechAudioPath(SPEECH.testLine)).toBe(SPEECH.audio.test);
+    expect(speechAudioPath("여기 없는 문구")).toBeNull();
+  });
+
+  it("mp3가 있으면 브라우저 음성 대신 그 파일을 재생한다", () => {
+    const { synth, utterances } = makeFakeSynth();
+    const { audio, calls } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(synth, makeUtterance, () => audio);
+
+    announcer.announce(SPEECH.lines.S3);
+
+    expect(calls).toEqual(["play"]);
+    expect(audio.src).toBe(SPEECH.audio.lines.S3);
+    expect(audio.volume).toBe(SPEECH.volume);
+    expect(utterances).toHaveLength(0);
+    expect(announcer.supported).toBe(true);
+  });
+
+  it("새 문장을 재생하기 전에 재생 중이던 음성을 멈춘다(겹침 방지)", () => {
+    const { audio, calls } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(null, null, () => audio);
+
+    announcer.announce(SPEECH.lines.S2);
+    audio.currentTime = 3;
+    announcer.announce(SPEECH.lines.S4);
+
+    expect(calls).toEqual(["play", "pause", "play"]);
+    expect(audio.src).toBe(SPEECH.audio.lines.S4);
+  });
+
+  it("같은 파일을 다시 읽을 때는 처음부터 재생한다", () => {
+    const { audio } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(null, null, () => audio);
+
+    announcer.announce(SPEECH.lines.S2);
+    audio.currentTime = 1.5;
+    announcer.announce(SPEECH.lines.S2);
+
+    expect(audio.currentTime).toBe(0);
+  });
+
+  it("mp3가 없는 문구는 브라우저 음성으로 대신 읽는다", () => {
+    const { synth, utterances } = makeFakeSynth();
+    const { audio } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(synth, makeUtterance, () => audio);
+
+    announcer.announce("여기 없는 문구");
+
+    expect(utterances.map((u) => u.text)).toEqual(["여기 없는 문구"]);
+  });
+
+  it("재생이 거부되면(파일 없음·자동재생 차단) 브라우저 음성으로 넘어간다", async () => {
+    const { synth, utterances } = makeFakeSynth();
+    const { audio } = makeFakeAudio(() => Promise.reject(new Error("NotAllowedError")));
+    const announcer = makeSpeechAnnouncer(synth, makeUtterance, () => audio);
+
+    announcer.announce(SPEECH.lines.S2);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(utterances.map((u) => u.text)).toEqual([SPEECH.lines.S2]);
+  });
+
+  it("play()가 Promise 없이(undefined) 끝나는 환경도 조용히 넘어간다", () => {
+    const { synth, utterances } = makeFakeSynth();
+    const { audio } = makeFakeAudio(() => undefined);
+    const announcer = makeSpeechAnnouncer(synth, makeUtterance, () => audio);
+
+    expect(() => announcer.announce(SPEECH.lines.S1)).not.toThrow();
+    expect(utterances).toHaveLength(0);
+  });
+
+  it("cancel()은 예약된 문장과 재생을 멈춘다", () => {
+    const { audio, calls } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(null, null, () => audio);
+
+    announcer.announce(SPEECH.lines.S3, { delayMs: 500 });
+    announcer.cancel();
+    vi.advanceTimersByTime(1_000);
+
+    expect(calls).toEqual([]);
+    expect(audio.src).toBe("");
+  });
+
+  it("unlock()은 볼륨 0으로 짧게 재생해 iOS 잠금만 푼다", async () => {
+    const { audio, calls } = makeFakeAudio();
+    const announcer = makeSpeechAnnouncer(null, null, () => audio);
+
+    announcer.unlock();
+
+    expect(calls).toEqual(["play"]);
+    expect(audio.volume).toBe(0);
+    expect(audio.src).toBe(SPEECH.audio.enabled);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual(["play", "pause"]);
+  });
+
+  it("음성 합성도 Audio도 없는 환경(jsdom)에서는 조용히 no-op이다", () => {
+    expect(isAudioSupported()).toBe(false);
+    expect(isSpeechSupported()).toBe(false);
+    expect(isVoiceSupported()).toBe(false);
+
+    const announcer = createSpeechAnnouncer();
+    expect(announcer.supported).toBe(false);
+    expect(() => {
+      announcer.unlock();
+      announcer.announce(SPEECH.lines.S3);
       announcer.cancel();
       announcer.dispose();
     }).not.toThrow();

@@ -1,14 +1,18 @@
-// 상태 변경 한국어 음성 안내(Web Speech API).
+// 상태 변경 한국어 음성 안내.
 //
-// - `window.speechSynthesis`가 없는 환경(SSR·jsdom·구형 브라우저)에서는 조용한 no-op이 된다.
+// - 기본은 `public/audio/*.mp3`에 미리 만들어 둔 자연스러운 여성 아나운서 톤 음성을 `Audio`로
+//   재생한다(브라우저 내장 TTS의 기계적인 소리 대신). 파일은 `scripts/generate-speech.sh`로 만든다.
+// - mp3가 없는 문구이거나 `play()`가 거부되면 `window.speechSynthesis`로 대신 읽는다(보조 수단).
+// - `Audio`도 `speechSynthesis`도 없는 환경(SSR·jsdom·구형 브라우저)에서는 조용한 no-op이 된다.
 //   화면은 음성 때문에 오류를 내지 않는다.
-// - 새 문장을 말하기 전에 항상 `cancel()`로 이전 발화·예약을 끊는다(문장이 겹치지 않게).
-// - iOS Safari는 사용자 클릭 안에서 한 번 발화해야 이후 발화가 열린다. 그래서 토글을 켜는
-//   클릭 안에서 `음성 안내를 켭니다`를 말하고, 수신 화면처럼 나중에 발화하는 곳은
-//   `알림 수신 시작` 클릭 안에서 `unlock()`(들리지 않는 짧은 발화)으로 미리 열어 둔다.
+// - 새 문장을 말하기 전에 항상 이전 재생·발화를 끊는다(문장이 겹치지 않게).
+// - iOS Safari는 사용자 클릭 안에서 한 번 재생해야 이후 재생이 열린다. 그래서 토글을 켜는
+//   클릭 안에서 `음성 안내를 켭니다`를 재생하고, 수신 화면처럼 나중에 재생하는 곳은
+//   `알림 수신 시작` 클릭 안에서 `unlock()`(볼륨 0으로 짧게 재생)으로 미리 열어 둔다.
+//   같은 `Audio` 요소를 계속 쓰므로 한 번 열린 요소는 이후 문장도 재생된다.
 // - 경고음(`alertSound.ts`의 Web Audio)과는 호출하는 쪽에서 `delayMs`로 순서를 비켜 준다.
 
-import { SPEECH } from "./config";
+import { SPEECH, publicAssetPath } from "./config";
 import type { StateCode } from "./types";
 
 /** 음성 안내를 읽는 단계(S0는 무음). */
@@ -17,21 +21,75 @@ export type SpeechState = Exclude<StateCode, "S0">;
 export type SpeechDisplayState = StateCode | "NONE";
 
 export interface SpeechAnnouncer {
-  /** 이 환경이 브라우저 음성 합성을 지원하는지. false면 모든 호출이 no-op이다. */
+  /** 이 환경이 음성 안내(미리 만든 mp3 또는 브라우저 음성 합성)를 지원하는지. false면 모든 호출이 no-op이다. */
   readonly supported: boolean;
-  /** iOS Safari: 사용자 제스처(클릭) 안에서 오디오 잠금을 푼다. 들리지 않는 발화를 한 번 넣는다. */
+  /** iOS Safari: 사용자 제스처(클릭) 안에서 오디오 잠금을 푼다. 들리지 않게 한 번 재생한다. */
   unlock: () => void;
   /** 새 문장을 말한다. 이전 발화와 예약된 문장은 취소된다. */
   announce: (text: string, options?: { delayMs?: number }) => void;
   /** 말하던 문장과 예약을 모두 취소한다. */
   cancel: () => void;
-  /** 화면을 떠날 때 예약 타이머만 정리한다(발화 중인 문장은 그대로 둔다). */
+  /** 화면을 떠날 때 예약 타이머만 정리한다(재생 중인 문장은 그대로 둔다). */
   dispose: () => void;
 }
 
 type SynthLike = Pick<SpeechSynthesis, "speak" | "cancel" | "getVoices">;
 
-/** 음성 합성을 쓸 수 있는 브라우저인지. SSR·jsdom에서는 false. */
+/** `Audio` 요소 중 이 모듈이 쓰는 부분(테스트에서 가짜를 넣을 수 있게 최소한만). */
+export interface AudioHandle {
+  src: string;
+  volume: number;
+  currentTime: number;
+  play: () => Promise<void> | void;
+  pause: () => void;
+  /** mp3 재생 지원 여부 확인용(jsdom처럼 못 하는 환경을 걸러 낸다). */
+  canPlayType?: (type: string) => string;
+}
+
+/** 문장 → 미리 만든 음성 파일. `SPEECH`의 문구를 그대로 키로 쓴다. */
+const AUDIO_FILES: Array<[string, string]> = [
+  [SPEECH.lines.S1, SPEECH.audio.lines.S1],
+  [SPEECH.lines.S2, SPEECH.audio.lines.S2],
+  [SPEECH.lines.S3, SPEECH.audio.lines.S3],
+  [SPEECH.lines.S4, SPEECH.audio.lines.S4],
+  [SPEECH.recoveredLine, SPEECH.audio.recovered],
+  [SPEECH.enabledLine, SPEECH.audio.enabled],
+  [SPEECH.testLine, SPEECH.audio.test],
+];
+
+/**
+ * 문장에 맞는 mp3의 public 경로. 없으면 null(브라우저 음성 합성으로 넘어간다).
+ * 배포 서브패스(`NEXT_PUBLIC_BASE_PATH`)는 `publicAssetPath`가 붙인다.
+ */
+export function speechAudioPath(text: string): string | null {
+  const match = AUDIO_FILES.find(([line]) => line === text);
+  return match ? publicAssetPath(match[1]) : null;
+}
+
+/** 브라우저에서 `Audio` 요소를 만들 수 있으면 만든다(SSR·jsdom·구형 브라우저는 null). */
+function createBrowserAudio(): AudioHandle | null {
+  if (typeof window === "undefined") return null;
+  const Ctor = (window as Window & { Audio?: typeof Audio }).Audio;
+  if (typeof Ctor !== "function") return null;
+  try {
+    return new Ctor() as unknown as AudioHandle;
+  } catch {
+    return null;
+  }
+}
+
+/** mp3를 실제로 재생할 수 있는 브라우저인지(jsdom은 `canPlayType`이 빈 문자열). */
+export function isAudioSupported(): boolean {
+  const audio = createBrowserAudio();
+  if (!audio) return false;
+  try {
+    return typeof audio.canPlayType === "function" && audio.canPlayType("audio/mpeg") !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** 브라우저 음성 합성을 쓸 수 있는 브라우저인지. SSR·jsdom에서는 false. */
 export function isSpeechSupported(): boolean {
   if (typeof window === "undefined") return false;
   const synth = (window as Window & { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
@@ -39,6 +97,11 @@ export function isSpeechSupported(): boolean {
     return false;
   }
   return typeof SpeechSynthesisUtterance === "function";
+}
+
+/** 음성 안내를 낼 수 있는 수단이 하나라도 있는지(미리 만든 mp3 또는 음성 합성). */
+export function isVoiceSupported(): boolean {
+  return isAudioSupported() || isSpeechSupported();
 }
 
 function currentSynth(): SpeechSynthesis | null {
@@ -66,14 +129,33 @@ const NOOP: SpeechAnnouncer = {
 };
 
 /**
- * 테스트에서 가짜 synth를 넣을 수 있게 분리한 생성기.
- * `createUtterance`는 보통 `(text) => new SpeechSynthesisUtterance(text)`.
+ * 테스트에서 가짜 synth·Audio를 넣을 수 있게 분리한 생성기.
+ * - `createUtterance`는 보통 `(text) => new SpeechSynthesisUtterance(text)`.
+ * - `createAudio`를 주면 미리 만든 mp3 재생을 먼저 시도하고, 없거나 실패하면 synth로 넘어간다.
  */
 export function makeSpeechAnnouncer(
-  synth: SynthLike,
-  createUtterance: (text: string) => SpeechSynthesisUtterance,
+  synth: SynthLike | null,
+  createUtterance: ((text: string) => SpeechSynthesisUtterance) | null,
+  createAudio?: (() => AudioHandle | null) | null,
 ): SpeechAnnouncer {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // iOS에서 한 번 사용자 클릭으로 열린 요소를 계속 쓴다(문장마다 새 요소를 만들면 다시 잠긴다).
+  let audio: AudioHandle | null = null;
+  let audioTried = false;
+  let loadedSrc: string | null = null;
+
+  const getAudio = (): AudioHandle | null => {
+    if (!createAudio) return null;
+    if (!audioTried) {
+      audioTried = true;
+      try {
+        audio = createAudio();
+      } catch {
+        audio = null;
+      }
+    }
+    return audio;
+  };
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -83,6 +165,7 @@ export function makeSpeechAnnouncer(
   };
 
   const cancelSpeech = () => {
+    if (!synth) return;
     try {
       synth.cancel();
     } catch {
@@ -90,8 +173,18 @@ export function makeSpeechAnnouncer(
     }
   };
 
-  const speakNow = (text: string) => {
-    clearTimer();
+  const stopAudio = () => {
+    if (!audio) return;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // 재생 중이 아니거나 요소가 없어도 넘긴다.
+    }
+  };
+
+  const speakWithSynth = (text: string) => {
+    if (!synth || !createUtterance) return;
     try {
       const utterance = createUtterance(text);
       utterance.lang = SPEECH.lang;
@@ -106,12 +199,64 @@ export function makeSpeechAnnouncer(
     }
   };
 
+  const speakNow = (text: string) => {
+    clearTimer();
+    const path = speechAudioPath(text);
+    const element = path ? getAudio() : null;
+    if (!path || !element) {
+      speakWithSynth(text);
+      return;
+    }
+    try {
+      if (loadedSrc !== path) {
+        element.src = path;
+        loadedSrc = path;
+      }
+      element.volume = SPEECH.volume;
+      element.currentTime = 0;
+      const played = element.play();
+      // 재생이 거부되면(파일 없음·자동재생 차단·코덱 없음) 브라우저 음성으로 대신 읽는다.
+      if (played && typeof played.catch === "function") {
+        played.catch(() => speakWithSynth(text));
+      }
+    } catch {
+      speakWithSynth(text);
+    }
+  };
+
   return {
-    supported: true,
+    supported: Boolean(synth) || Boolean(createAudio),
 
     unlock() {
       clearTimer();
       cancelSpeech();
+      const element = getAudio();
+      if (element) {
+        // 볼륨 0으로 짧게 재생해 iOS 오디오 잠금만 푼다. 같은 요소를 이후에도 쓴다.
+        try {
+          const path = publicAssetPath(SPEECH.audio.enabled);
+          if (loadedSrc !== path) {
+            element.src = path;
+            loadedSrc = path;
+          }
+          element.volume = 0;
+          const played = element.play();
+          const settle = () => {
+            try {
+              element.pause();
+              element.currentTime = 0;
+            } catch {
+              // 무시.
+            }
+          };
+          if (played && typeof played.then === "function") played.then(settle, () => undefined);
+          else settle();
+        } catch {
+          // 다음 클릭에서 다시 시도한다.
+        }
+        return;
+      }
+      if (!synth || !createUtterance) return;
       try {
         const utterance = createUtterance(" ");
         utterance.lang = SPEECH.lang;
@@ -124,7 +269,8 @@ export function makeSpeechAnnouncer(
 
     announce(text, options) {
       clearTimer();
-      // 겹침 방지: 남아 있는 발화와 예약을 먼저 끊고 새 문장을 말한다.
+      // 겹침 방지: 남아 있는 재생·발화와 예약을 먼저 끊고 새 문장을 말한다.
+      stopAudio();
       cancelSpeech();
       const delay = Math.max(0, options?.delayMs ?? 0);
       if (delay === 0) {
@@ -136,6 +282,7 @@ export function makeSpeechAnnouncer(
 
     cancel() {
       clearTimer();
+      stopAudio();
       cancelSpeech();
     },
 
@@ -148,8 +295,13 @@ export function makeSpeechAnnouncer(
 /** 브라우저 기본 음성 안내기. 지원하지 않는 환경에서는 no-op. */
 export function createSpeechAnnouncer(): SpeechAnnouncer {
   const synth = currentSynth();
-  if (!synth) return NOOP;
-  return makeSpeechAnnouncer(synth, (text) => new SpeechSynthesisUtterance(text));
+  const audio = isAudioSupported() ? createBrowserAudio : null;
+  if (!synth && !audio) return NOOP;
+  return makeSpeechAnnouncer(
+    synth,
+    synth ? (text) => new SpeechSynthesisUtterance(text) : null,
+    audio,
+  );
 }
 
 // 화면 여러 곳(상단 토글·설정 패널·분석 훅·수신 탭)이 같은 발화기를 나눠 쓴다.

@@ -46,7 +46,11 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
 - 추가(2026-11-30): ROI가 냄비 화면이 아닐 때 **`미탐지`** 상태. VLM 응답의 `pot_present`가
   false이면 5단계·임베딩 판정을 돌리지 않고 회색 중립 배지(`미탐지`/`냄비 화면 아님`)로 보여 주며,
   위험도 0·경보·원격 알림 없음. 휴리스틱은 화면이 거의 검은 경우만 미탐지다. 모의·샘플의 S0는 그대로 S0.
-- 추가(2026-11-30): **상태 변경 한국어 음성 안내**(`speechSynthesis`). 상단 `🔊 음성` 토글(기본 켜짐,
+- 추가(2026-11-30): 상태 안내 음성을 브라우저 내장 TTS 대신 **미리 만든 자연스러운 여성 아나운서 톤
+  mp3**(`public/audio/*.mp3`, `ko-KR-SunHiNeural`, `scripts/generate-speech.sh`로 재생성)로 재생한다.
+  문구→파일 매핑은 `config.ts`의 `SPEECH.audio`에만 있고, 파일이 없거나 `play()`가 거부되면
+  `speechSynthesis`로 넘어간다. iOS 잠금 해제는 같은 `Audio` 요소를 볼륨 0으로 한 번 재생한다.
+- 이전(2026-11-30): **상태 변경 한국어 음성 안내**(`speechSynthesis`). 상단 `🔊 음성` 토글(기본 켜짐,
   localStorage `overflow-alarm:speech`), 설정 패널의 같은 토글·`음성 테스트`. S1~S4 문구는
   `config.ts`의 `SPEECH`에만 있고, S0·미탐지는 무음(위험→S0 복귀만 한 마디). 탐색 중 연속 발화 방지
   (0.7초 settle, 5초 최소 간격, S3·S4 예외), 새 발화 전 `cancel()`. 수신 탭도 같은 문구를 읽는다.
