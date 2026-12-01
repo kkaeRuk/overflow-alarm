@@ -1044,3 +1044,60 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
 | 상단 바 | `<h1>` `Stock Overflow` + 부제 `실시간 냄비 상태 알리미` — 스크린샷 `downloads/dgist-cv/verify-2026-12-01/title-stock-overflow-header-2026-12-01-1631.png` |
 | 전체 화면 | 모의 탭·영상·ROI·판정 카드가 그대로 뜨고 제목만 새 이름 — 스크린샷 `downloads/dgist-cv/verify-2026-12-01/title-stock-overflow-live-full-2026-12-01-1632.png` |
 | `?v=23`(푸시 직후) | 아직 이전 빌드가 서비스됨(GitHub Pages 반영 지연 약 1분) → `?v=24`에서 새 빌드 확인 |
+
+## 2026-12-02 갱신 — 생크림·불투명 액체 탄화(S4) VLM 탐지 보강
+
+사용자 요청: "생크림 끓이다 타는 영상에서 VLM 모델로도 탐지를 잘 못한다" → 원인 4가지를 고치고 gh-pages에 재배포.
+
+### 원인 → 수정
+
+| 원인 | 수정 파일 | 수정 내용 |
+|---|---|---|
+| ① S4 조건이 '물이 졸아 바닥이 드러남 + 새 검은 자국/연기' AND라, 불투명 액체가 바닥을 덮으면 S4를 못 낸다 | `src/lib/vlmClient.ts` (`VLM_PROMPT`) | S4를 두 경로로 바꿨다. (1) 물이 졸아 바닥이 드러나고 새 검은 자국·연기, (2) 크림·우유·소스·국물이 바닥을 덮고 있어도 Image 1에 없던 갈변·눌어붙음이 표면·가장자리에 뚜렷하면 연기가 약해도 S4. 기준 프레임 대비 '새 변화' 전제와 그을음 오탐 방지 규칙은 유지 |
+| ② `applyBaselineS4Guard`가 연기 없음·`potBottom=normal`이면 VLM S4를 S2로 강등 | `src/lib/livePipeline.ts` | `hasBrowningEvidence()` 추가. 캡션에 갈변·눌어붙음 단서(갈변/갈색으로 변/눌어붙/눋/타들어/탄 냄새/browning/sticking to the pot 등)가 있으면 S2로 낮추지 않고 근거 줄에 `불투명 액체의 갈변·눌어붙음 근거가 있어 S4 유지`를 남긴다. `ungroundedS4`도 같은 단서가 있으면 S4를 후보에서 빼지 않는다 |
+| ③ S4 임베딩 프로토타입이 모두 '물이 졸고 바닥이 검게 탔다' | `src/lib/config.ts` | S4 `koVariants` 3문장을 물이 졸은 경우 1 + 크림·소스 갈변·눌어붙음 2로 재구성(상태마다 3문장 규칙 유지). 대표 문장 `ko`/`en`도 불투명 액체 갈변을 포함 |
+| ④ OpenAI 전송 해상도가 두 장 모두 `detail: "low"`(512×512)라 얇은 갈변·연기가 뭉개짐 | `src/lib/vlmClient.ts` (`buildOpenAiRequest`) | 현재 프레임(Image 2)은 `detail: "high"`, 기준 프레임(Image 1)은 `low` 유지. 한 장 판정도 `high` |
+
+주의: 그을음 오탐(캡션 "냄비 바닥이 검게 탄화되었습니다" + 연기 없음 + 바닥 정상)은 갈변·눌어붙음 단서가 없으므로 예전처럼 S2로 낮춘다(기존 테스트 유지).
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npx tsc --noEmit` | **성공**(strict, 오류 0) |
+| `npm run lint` (`eslint`) | **통과, 0 problems** |
+| `npm test` (`vitest run`) | **337 tests passed / 18 files** (기존 330 + 신규 7: `vlmClient` 3, `livePipeline` 3, `embeddingClassifier` 1) |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, 정적 3페이지 |
+
+새 테스트가 확인하는 것:
+
+- 프롬프트에 불투명 액체 S4 경로(`바닥이 드러나지 않아도` / `표면이나 냄비 가장자리에 뚜렷하면 S4다` / `연기가 약하거나 거의 없어도 된다`)와 캡션 색·눌어붙음 지시가 들어 있다.
+- `buildOpenAiRequest`: 두 장일 때 Image 1 `low`·Image 2 `high`, 한 장일 때 `high`.
+- 두 장 비교 중 VLM이 S4(연기 없음·바닥 normal) + 갈변 캡션이면 S2로 낮추지 않고 `S4 유지` 근거를 남긴다.
+- VLM S2·갈변 캡션 + 임베딩 S4도 `S4 제외`를 하지 않아 최종 S4가 유지된다.
+- `hasBrowningEvidence`: 갈변·눌어붙음 문장 4개는 true, 그을음 오탐 캡션·크림 붓기 캡션은 false.
+- S4 프로토타입이 물이 졸은 경우와 크림·소스 갈변을 함께 덮는다.
+
+**main / gh-pages**
+- main: `5f52752` fix: 생크림·불투명 액체 탄화(S4) VLM 미탐지 보강
+- gh-pages: `a9a6ae2` deploy: 생크림·불투명 액체 탄화(S4) 탐지 보강 (프롬프트·가드·프로토타입·현재 프레임 high)
+  - Pages build `a9a6ae2` `built` (18:25:44 UTC)
+  - 배포 청크 `_next/static/chunks/2ffvztxh_k_be.js`에 `불투명한 액체` 2회, `S4 유지`, `detail:"high"` 포함(curl로 확인)
+
+### 실 브라우저 확인 (https://kkaeruk.github.io/overflow-alarm/?v=25)
+
+| 확인 | 결과 |
+|---|---|
+| 문서·화면 | `Stock Overflow — 실시간 냄비 상태 알리미`, 상단 바·모의/샘플/파일/웹캠/수신 탭·ROI·판정 카드·차트 정상 — 스크린샷 `browser/cream-s4-v25-deploy-2026-12-02-032636.png` |
+| 로드 청크 | `2ffvztxh_k_be.js`(새 빌드) 로드, 이전 청크 `14mmt_sa3jg7x.js` 0건 |
+| 콘솔/런타임 | Next.js 에러 오버레이(`nextjs-portal`) 없음, `Application error`·hydration 오류 문구 없음, `document.readyState=complete` |
+| 동작 | 모의 `재생` → 00:05까지 진행, 캡션 로그 6건·위험도 차트 갱신(하이드레이션 정상) |
+| 배포본 | `/` 200(19,379B), `/samples/03_overflow.mp4` 200 |
+| `?v=25` 첫 시도 | 푸시 직후 Pages 빌드 중이라 이전 빌드가 서빙됨 → 빌드 `built` 확인 후 다시 열어 새 빌드 확인 |
+
+### 확인하지 못한 것 / 주의
+
+- **실제 OpenAI 키로 생크림 영상 재분석은 하지 않았다**(이 환경에 키 없음). 판정 개선은 단위 테스트(가짜 응답)와 프롬프트·코드 검토로만 확인했다. 사용자가 키를 넣고 같은 영상을 다시 돌려 봐야 최종 확인이 된다.
+- `detail: "high"`는 이미지 토큰이 늘어 호출당 비용이 조금 오른다(모델·해상도에 따라 다름). 기준 프레임은 `low`로 남겨 증가 폭을 줄였다.
+- `파일` 탭에서 영상 중간(이미 탄 뒤)부터 재생을 시작하면 그 프레임이 기준이 되어 '새 갈변' 비교가 약해질 수 있다(기존 한계, 이번에 바꾸지 않음).
+- 실제 측정 수치(탐지율·오탐률)는 여전히 표기하지 않는다.
