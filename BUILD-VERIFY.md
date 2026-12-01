@@ -1004,3 +1004,43 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   않고, 실패 시 텍스트만 재전송한다.
 - iOS Safari에서 WebP `toDataURL`이 PNG로 떨어지는 경우 가장 작은 조합도 예산을 넘겨 이미지 없이 텍스트만 갈 수 있다
   (의도된 폴백).
+
+## 2026-12-01 (13차) 갱신 — 시스템 이름 `Stock Overflow` · 부제 `실시간 냄비 상태 알리미`
+
+사용자가 정한 새 이름으로 화면·메타데이터·문서를 바꿨다. `"소리 없는"` / `"소리 없는 주방의"` 키워드는 뺐다
+(사용자 발화: "주방은 소리가 없진 않으니까 소리없는 이라는 키워드는 제외했으면 하고").
+
+### 바꾼 곳
+
+- `src/lib/config.ts` `APP.title` `"끓어 넘침 알리미"` → `"Stock Overflow"`,
+  `APP.subtitle` `"카메라가 끓는 상태를 문장으로 읽고, 의미로 판정합니다"` → `"실시간 냄비 상태 알리미"`.
+  상단 바(`TopBar`)의 `<h1>`·부제 줄은 이 값을 그대로 읽으므로 컴포넌트는 손대지 않았다.
+- `src/app/layout.tsx` metadata title → `"Stock Overflow — 실시간 냄비 상태 알리미"`.
+- `src/components/screens.test.tsx` 화면 골격 테스트: 제목 단언을 새 이름으로 바꾸고,
+  부제가 화면에 있는지 · `"소리 없는"`·`"소리없는"`이 없는지를 함께 단언하도록 넣었다.
+- `README.md` 제목·첫 줄, `CLAUDE.md` 프로젝트 소개 문장도 새 이름으로 맞췄다.
+- 바꾸지 않은 곳: 푸터의 `DGIST 컴퓨터비전 기말발표 데모`(수업 맥락 표기)와 `package.json`의 저장소 이름
+  `overflow-alarm`(GitHub Pages 주소·basePath가 이 이름에 걸려 있다).
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npx tsc --noEmit` | **성공**(strict, 오류 0) |
+| `npm run lint` (`eslint`) | **통과, 0 problems** |
+| `npm test` (`vitest run`) | **330 tests passed / 18 files** |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, 정적 3페이지 |
+
+**main / gh-pages**
+- main: `26ab3f4` feat: 시스템 이름 Stock Overflow(부제 실시간 냄비 상태 알리미)로 변경
+- gh-pages: `efa6dbb` deploy: 시스템 이름 Stock Overflow · 부제 실시간 냄비 상태 알리미
+  (배포 청크 `_next/static/chunks/14mmt_sa3jg7x.js`에 `Stock Overflow` 포함, `끓어 넘침`·`소리 없는` 0건)
+
+### 실 브라우저 확인 (https://kkaeruk.github.io/overflow-alarm/?v=24)
+
+| 확인 | 결과 |
+|---|---|
+| 문서 제목 | `Stock Overflow — 실시간 냄비 상태 알리미` |
+| 상단 바 | `<h1>` `Stock Overflow` + 부제 `실시간 냄비 상태 알리미` — 스크린샷 `downloads/dgist-cv/verify-2026-12-01/title-stock-overflow-header-2026-12-01-1631.png` |
+| 전체 화면 | 모의 탭·영상·ROI·판정 카드가 그대로 뜨고 제목만 새 이름 — 스크린샷 `downloads/dgist-cv/verify-2026-12-01/title-stock-overflow-live-full-2026-12-01-1632.png` |
+| `?v=23`(푸시 직후) | 아직 이전 빌드가 서비스됨(GitHub Pages 반영 지연 약 1분) → `?v=24`에서 새 빌드 확인 |
