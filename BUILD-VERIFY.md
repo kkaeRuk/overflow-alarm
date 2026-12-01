@@ -981,7 +981,8 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
 
 **main / gh-pages**
 - main: `9be3853` fix: 넘침 샘플 실제 영상 교체·VLM 첫 응답 전 휴리스틱 미표시·파일 탭 화면 초기화 + 원격 알림 캡처 썸네일
-- gh-pages: `81045f6` deploy: 넘침 샘플 실제 영상·VLM 대기 휴리스틱 미표시·파일 탭 초기화·원격 알림 캡처 썸네일
+  → `f12628e` docs: 검증 기록(12차) → `93111f2` docs: 원격 알림 캡처 안내 문구(config·README) 갱신
+- gh-pages: `81045f6` deploy → `0e61ec4` deploy(안내 문구 갱신 포함, 배포 청크 `0qv_a7btzaaqh.js`에 `240px 썸네일` 포함 확인)
 
 ### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=21)
 
