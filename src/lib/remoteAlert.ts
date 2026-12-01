@@ -56,6 +56,11 @@ export interface ReceivedAlert {
   source: string | null;
   /** 보낸 화면의 판정 출처(VLM + 임베딩·VLM·휴리스틱). 옛 형식·테스트 메시지면 null. */
   judgeSource: AlertJudgeSource | null;
+  /**
+   * 단계가 바뀐 순간의 캡처 썸네일(data URL). 보낸 화면이 이미지를 못 만들었거나 옛 형식이면 null.
+   * ntfy 본문 한도(4KB) 때문에 작은 썸네일만 실린다(src/lib/alertImage.ts).
+   */
+  imageUrl: string | null;
   /** ntfy 서버가 찍은 시각(ms). 없으면 받은 시각. */
   sentAt: number;
   receivedAt: number;
@@ -214,6 +219,11 @@ export function buildAlertMessage(input: {
   mode: Mode;
   /** 보낸 화면의 판정 출처. 모의 데이터이거나 아직 판정 경로가 없으면 생략한다. */
   judgeSource?: AlertJudgeSource | null;
+  /**
+   * 단계가 바뀐 순간의 캡처 썸네일(data URL). 본문 **마지막 줄**에 `img:data:image/...`로 붙는다.
+   * 붙이면 본문이 길어지므로, 보내는 쪽이 ntfy 한도(4KB) 안 크기로 줄여 넘긴다(src/lib/alertImage.ts).
+   */
+  imageDataUrl?: string | null;
 }): string {
   const head = [
     `[${input.state}] ${STATES[input.state].labelKo}`,
@@ -223,7 +233,9 @@ export function buildAlertMessage(input: {
     ...(input.judgeSource ? [`판정 ${JUDGE_SOURCE_LABELS[input.judgeSource]}`] : []),
   ].join(" · ");
   const caption = input.captionKo.trim();
-  return caption ? `${head}\n${caption}` : head;
+  const body = caption ? `${head}\n${caption}` : head;
+  const image = input.imageDataUrl?.startsWith("data:image/") ? input.imageDataUrl : null;
+  return image ? `${body}\n${REMOTE.image.linePrefix}${image}` : body;
 }
 
 /** 설정 패널의 `테스트 알림 보내기`가 보내는 한 건. */
@@ -231,6 +243,21 @@ export function buildTestMessage(sentAt: number): string {
   return `[TEST] 원격 알림 테스트 · ${formatClockOfDay(
     sentAt,
   )}\n테스트 알림이 도착했습니다. 이 메시지가 수신 탭에 보이면 연결이 정상입니다.`;
+}
+
+/**
+ * 캡처 썸네일 한 줄인지(본문 마지막 줄 `img:data:image/...`).
+ * 우리 형식이 아닌 줄이 우연히 `img:`로 시작해도 data URL이 아니면 통과시킨다.
+ */
+export function isAlertImageLine(line: string): boolean {
+  return line.trimStart().startsWith(`${REMOTE.image.linePrefix}data:image/`);
+}
+
+/** 이미지 줄에서 data URL만 꺼낸다. 형식이 아니면 null. */
+export function parseAlertImageLine(line: string): string | null {
+  if (!isAlertImageLine(line)) return null;
+  const url = line.trimStart().slice(REMOTE.image.linePrefix.length).trim();
+  return url.startsWith("data:image/") ? url : null;
 }
 
 /** 본문 한 줄을 `·`로 나눠 우리 형식인지 본다. */
@@ -246,7 +273,13 @@ export function parseAlertMessage(
   const id = meta.id ?? `local-${receivedAt}`;
 
   const [firstLine, ...rest] = body.split("\n");
-  const captionKo = rest.join(" ").trim();
+  // 캡처 썸네일 줄은 캡션에서 빼고 imageUrl로 따로 담는다(옛 형식에는 그런 줄이 없다).
+  const imageLine = rest.find(isAlertImageLine);
+  const imageUrl = imageLine ? parseAlertImageLine(imageLine) : null;
+  const captionKo = rest
+    .filter((line) => !isAlertImageLine(line))
+    .join(" ")
+    .trim();
   const head = /^\[(TEST|S[0-4])\]\s*(.*)$/.exec(firstLine.trim());
 
   if (!head) {
@@ -260,6 +293,7 @@ export function parseAlertMessage(
       captionKo: body,
       source: null,
       judgeSource: null,
+      imageUrl,
       sentAt,
       receivedAt,
     };
@@ -276,6 +310,7 @@ export function parseAlertMessage(
       captionKo: captionKo || "테스트 알림",
       source: null,
       judgeSource: null,
+      imageUrl,
       sentAt,
       receivedAt,
     };
@@ -310,6 +345,7 @@ export function parseAlertMessage(
     captionKo,
     source,
     judgeSource,
+    imageUrl,
     sentAt,
     receivedAt,
   };

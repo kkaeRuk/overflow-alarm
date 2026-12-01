@@ -8,6 +8,9 @@ import { useSessionStore } from "@/store/session";
 
 const PROBS = { S0: 0.05, S1: 0.1, S2: 0.7, S3: 0.1, S4: 0.05 } as Record<StateCode, number>;
 
+/** 알림에 붙는 가짜 썸네일(data URL). 테스트는 실제 canvas를 쓰지 않는다. */
+const THUMBNAIL = "data:image/webp;base64,UklGRlN0YXRpYw==";
+
 /** 실시간(웹캠·파일) 로그 한 줄을 store에 밀어 넣는다. 화면과 같은 경로로 판정이 들어간다. */
 function pushState(
   state: StateCode,
@@ -65,12 +68,21 @@ function pushState(
   });
 }
 
-function setup(options: { enabled?: boolean; level?: "all" | "high"; room?: string } = {}) {
+function setup(options: {
+  enabled?: boolean;
+  level?: "all" | "high";
+  room?: string;
+  /** 화면에 있던 ROI 크롭(data URL). 있으면 단계 변화 알림에 썸네일이 붙는다. */
+  roiPreview?: string | null;
+  /** 썸네일 생성기. 기본은 항상 정해진 이미지를 돌려주는 가짜. */
+  makeThumbnail?: (source: string, maxChars: number) => Promise<string | null>;
+} = {}) {
   const adapter = createMockRemoteAlertAdapter();
   useSessionStore.setState({
     mode: "webcam",
     latest: null,
     latestCaption: null,
+    roiPreview: options.roiPreview ?? null,
     remote: {
       enabled: options.enabled ?? true,
       room: options.room ?? "pot-alarm-test",
@@ -78,7 +90,8 @@ function setup(options: { enabled?: boolean; level?: "all" | "high"; room?: stri
     },
     remoteStatus: { kind: "idle", at: null, message: null },
   });
-  renderHook(() => useRemoteAlertSender(adapter));
+  const makeThumbnail = options.makeThumbnail ?? (async () => THUMBNAIL);
+  renderHook(() => useRemoteAlertSender(adapter, makeThumbnail));
   return adapter;
 }
 
@@ -87,6 +100,7 @@ beforeEach(() => {
   useSessionStore.setState({
     latest: null,
     latestCaption: null,
+    roiPreview: null,
     logs: [],
     remoteStatus: { kind: "idle", at: null, message: null },
   });
@@ -209,5 +223,45 @@ describe("원격 알림 송신", () => {
         message: "네트워크가 끊겼습니다",
       }),
     );
+  });
+
+  it("단계가 바뀔 때는 지금 화면의 캐처 썸네일을 함께 보낸다", async () => {
+    const adapter = setup({ roiPreview: "data:image/jpeg;base64,cm9p" });
+    pushState("S3", 90);
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).toContain(`img:${THUMBNAIL}`);
+    // 이미지가 머리줄·캐션을 갈아엎지 않는다.
+    expect(adapter.sent[0].message.split("\n")[0]).toContain("[S3] 넘침 위험");
+    expect(adapter.sent[0].message.split("\n")[1]).toBe("S3 관찰 문장");
+  });
+
+  it("같은 단계가 반복되는 틱에는 이미지도 다시 보내지 않는다", async () => {
+    const adapter = setup({ roiPreview: "data:image/jpeg;base64,cm9p" });
+    pushState("S2");
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+
+    pushState("S2", 66);
+    pushState("S2", 70);
+    expect(adapter.sent).toHaveLength(1);
+  });
+
+  it("화면 캐처가 없으면 텍스트만 보낸다", async () => {
+    const adapter = setup({ roiPreview: null });
+    pushState("S2");
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).not.toContain("img:");
+  });
+
+  it("이미지가 붙은 전송이 실패하면 텍스트만으로 한 번 더 보낸다", async () => {
+    const adapter = setup({ roiPreview: "data:image/jpeg;base64,cm9p" });
+    adapter.failNext = "ntfy 응답 413";
+    pushState("S3", 90);
+
+    await waitFor(() => expect(adapter.sent).toHaveLength(1));
+    expect(adapter.sent[0].message).not.toContain("img:");
+    expect(adapter.sent[0].message).toContain("[S3]");
+    expect(useSessionStore.getState().remoteStatus.kind).toBe("ok");
   });
 });

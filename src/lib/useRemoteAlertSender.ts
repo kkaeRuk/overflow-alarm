@@ -11,6 +11,11 @@ import { useEffect, useRef } from "react";
 
 import { ntfyRemoteAlert, type RemoteAlertAdapter } from "@/lib/adapters/remoteAlert";
 import {
+  alertImageBudget,
+  makeAlertThumbnail,
+  type ThumbnailMaker,
+} from "@/lib/alertImage";
+import {
   buildAlertMessage,
   buildTestMessage,
   isValidRoomCode,
@@ -56,7 +61,11 @@ export async function sendTestAlert(
   return sendRemoteAlert(adapter, room, buildTestMessage(Date.now()), setStatus);
 }
 
-export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAlert): void {
+export function useRemoteAlertSender(
+  adapter: RemoteAlertAdapter = ntfyRemoteAlert,
+  /** 테스트에서 가짜 썸네일 생성기를 넣는다. 기본은 브라우저 canvas로 ROI 크롭을 줄인다. */
+  makeThumbnail: ThumbnailMaker = makeAlertThumbnail,
+): void {
   const remote = useSessionStore((state) => state.remote);
   const mode = useSessionStore((state) => state.mode);
   const latest = useSessionStore((state) => state.latest);
@@ -96,7 +105,7 @@ export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAle
     // 같은 단계에서 1초마다 다시 렌더돼도 한 번만 보내도록, 응답을 기다리기 전에 기록한다.
     lastSent.current = latest.state;
 
-    const message = buildAlertMessage({
+    const fields = {
       state: latest.state,
       risk: latest.risk,
       captionKo: caption?.captionKo ?? "",
@@ -104,7 +113,30 @@ export function useRemoteAlertSender(adapter: RemoteAlertAdapter = ntfyRemoteAle
       mode,
       // 모의 세션·샘플 타임라인은 판정 자체가 모의 데이터라 판정 출처를 보내지 않는다(모드로 밝힌다).
       judgeSource: mode === "mock" || (mode === "sample" && !sampleLive) ? null : liveSource,
-    });
-    void sendRemoteAlert(adapter, room, message, setStatus);
-  }, [adapter, caption, latest, liveSource, mode, remote, sampleLive, setStatus]);
+    };
+    const text = buildAlertMessage(fields);
+
+    /**
+     * 단계가 바뀐 이 순간의 화면을 작은 썸네일로 함께 보낸다.
+     * 매 주기마다 보내면 ntfy가 429를 주므로 알림 자체를 단계 변화에만 보내고(위 shouldSendAlert),
+     * 이미지도 그 한 건에만 붙인다. 썸네일은 본문 4KB 한도에 맞춰 줄이고(alertImageBudget),
+     * 이미지가 붙은 전송이 실패하면 텍스트만으로 한 번 더 보낸다.
+     */
+    const send = async () => {
+      let message = text;
+      // 단계가 바뀐 순간 화면에 보이던 ROI 크롭(5fps로 갱신된다)을 작은 썸네일로 줄여 함께 보낸다.
+      // 이 훅은 페이지에 늘 떠 있으므로, 5fps로 바뀌는 값을 구독하지 않고 보낼 때 한 번만 읽는다.
+      const roiPreview = useSessionStore.getState().roiPreview;
+      if (roiPreview) {
+        const budget = alertImageBudget(text);
+        const thumbnail = budget > 0 ? await makeThumbnail(roiPreview, budget) : null;
+        if (thumbnail) message = buildAlertMessage({ ...fields, imageDataUrl: thumbnail });
+      }
+      const sent = await sendRemoteAlert(adapter, room, message, setStatus);
+      if (!sent && message !== text) {
+        await sendRemoteAlert(adapter, room, text, setStatus);
+      }
+    };
+    void send();
+  }, [adapter, caption, latest, liveSource, makeThumbnail, mode, remote, sampleLive, setStatus]);
 }

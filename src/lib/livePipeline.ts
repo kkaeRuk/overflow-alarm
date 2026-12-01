@@ -5,6 +5,9 @@
 // 받은 캡션은 의미 임베딩으로 5개 상태 프로토타입과 비교해 최종 판정(상태·위험도·확률)을 만든다.
 //   · 임베딩 호출이 실패하면 그 응답에 한해 VLM state_hint로 안전 폴백한다.
 //   · VLM 호출이 실패하면 휴리스틱 결과가 그대로 흐르고, 오류는 작은 상태 표시로만 남긴다.
+//   · 키가 있는데 아직 첫 응답이 없는 동안에는 휴리스틱을 내보내지 않는다(화면에는 대기 상태만).
+//     키를 켜자마자 휴리스틱 판정이 먼저 뜨고 곧 VLM 판정으로 바뀌면, 그 사이 판정을 본 사람이
+//     두 판정을 같은 사건으로 받아들이기 어렵기 때문이다(2026-12-01 사용자 요청).
 //   · VLM이 살아 있는 동안의 틱은 그 판정을 이어 쓴다. 휴리스틱으로 갈아타면 상태 배지가
 //     `안전 ↔ 예열`처럼 주기마다 깜박이고, 곧 도착할 VLM 응답과도 어긋나기 때문이다.
 // 2026-12-01: 조리 시작의 첫 프레임을 기준(baseline)으로 잡아 현재 프레임과 함께 두 장으로 보낸다.
@@ -123,6 +126,12 @@ export class LivePipeline {
    */
   private lastVlm: { analysis: LiveAnalysis; source: "vlm" | "vlm+embedding" } | null = null;
   /**
+   * VLM 호출이 한 번이라도 실패했는지. 첫 VLM 응답을 기다리는 동안(키는 있는데 아직 응답 전)에는
+   * 휴리스틱을 화면에 올리지 않고, 실패한 뒤에만 휴리스틱 폴백으로 내보낸다(2026-12-01 사용자 요청:
+   * 키를 켜자마자 휴리스틱 판정이 먼저 뜨던 문제). VLM이 다시 성공하면 false로 돌아간다.
+   */
+  private vlmFailed = false;
+  /**
    * 조리 시작의 정상 상태 프레임(ROI 크롭 dataUrl). VLM에 현재 프레임과 함께 두 장으로 보내
    * 바닥에 원래 있던 그을음·검은 코팅을 탄화(S4)로 오탐하지 않게 한다.
    */
@@ -176,6 +185,7 @@ export class LivePipeline {
     this.startAt = null;
     this.lastVlmAt = null;
     this.lastVlm = null;
+    this.vlmFailed = false;
     this.prototypes.clear();
     this.clearBaseline();
   }
@@ -207,6 +217,7 @@ export class LivePipeline {
     this.analyzer.reset();
     this.lastVlmAt = null;
     this.lastVlm = null;
+    this.vlmFailed = false;
   }
 
   /**
@@ -236,6 +247,9 @@ export class LivePipeline {
     if (this.stopped) return;
 
     const held = this.lastVlm;
+    // 키는 있는데 아직 첫 VLM 응답도, 실패도 없는 구간: 이 프레임의 휴리스틱은 화면에 올리지 않는다.
+    // (예전에는 키를 켜자마자 휴리스틱 판정이 먼저 배지·로그에 뜨고, 곧 도착한 VLM 판정으로 바뀌었다.)
+    const waitingFirstVlm = config !== null && this.lastVlm === null && !this.vlmFailed;
     if (held) {
       // VLM이 살아 있는 동안의 틱: 이 프레임의 휴리스틱 판정으로 갈아타지 않고 직전 VLM 판정을
       // 그대로 이어 준다(상태·위험도·확률·신뢰도·캡션·근거·출처 모두). 미탐지 판정도 같이 이어진다.
@@ -247,8 +261,8 @@ export class LivePipeline {
         error: null,
         carried: true,
       });
-    } else {
-      // VLM이 없거나, 아직 첫 응답 전이거나, 호출이 실패한 상태: 휴리스틱을 그대로 흘려보낸다.
+    } else if (!waitingFirstVlm) {
+      // VLM이 없거나(config === null), 호출이 실패한 상태(vlmFailed): 휴리스틱을 그대로 흘려보낸다.
       this.options.onEntry({ t, analysis: heuristic, source: "heuristic", latencyMs: null, error: null });
     }
 
@@ -304,6 +318,8 @@ export class LivePipeline {
     try {
       const judgement = await this.request(config, dataUrl, baselineDataUrl);
       if (this.stopped) return;
+      // 응답이 왔으므로 다음부터는 첫 응답 대기가 아니다(실패 이력도 지운다).
+      this.vlmFailed = false;
       this.options.onVlmError?.(null);
 
       // VLM이 ROI에서 조리 용기를 찾지 못했으면(pot_present=false) 5단계·임베딩 판정을 돌리지 않고
@@ -347,7 +363,9 @@ export class LivePipeline {
     } catch (error: unknown) {
       if (this.stopped) return;
       // VLM 자체가 실패하면 들고 있던 판정을 버리고 다음 틱부터 휴리스틱 결과가 흐른다.
+      // 이 실패를 기록해 두어야 다음 틱이 '첫 응답 대기'가 아니라 '휴리스틱 폴백'으로 내보낸다.
       this.lastVlm = null;
+      this.vlmFailed = true;
       this.options.onVlmError?.(messageOf(error));
     } finally {
       this.vlmInFlight = false;

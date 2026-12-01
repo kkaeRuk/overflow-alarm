@@ -126,6 +126,44 @@ describe("수신 탭", () => {
     expect(screen.queryByText(/^판정 출처 ·/)).toBeNull();
   });
 
+  it("단계가 바뀌며 같이 온 캐처 썸네일을 상세 카드와 기록에 보여 준다", () => {
+    const adapter = createMockRemoteAlertAdapter();
+    render(<RemoteReceiver adapter={adapter} />);
+
+    fireEvent.change(screen.getByLabelText("방 코드"), { target: { value: "pot-alarm-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "알림 수신 시작" }));
+    const image = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+    emit(
+      adapter,
+      `[S3] 넘침 위험 · 위험도 92 · 20:31:05 · 파일 · 판정 VLM + 임베딩\n흰 거품이 테두리까지 차올랐습니다.\nimg:${image}`,
+    );
+
+    const captures = (screen.getAllByRole("img") as HTMLImageElement[]).filter((img) =>
+      img.src.startsWith("data:image/"),
+    );
+    // 상세 카드 하나 + 기록 쨰네일 하나
+    expect(captures.length).toBeGreaterThanOrEqual(2);
+    expect(captures.every((img) => img.src === image)).toBe(true);
+    expect(screen.getByText(/단계가 바뀐 순간 보낸 화면/)).toBeTruthy();
+    // 캐션이 이미지 줄에 꽃히지 않는다.
+    expect(screen.getByText("흰 거품이 테두리까지 차올랐습니다.")).toBeTruthy();
+  });
+
+  it("이미지가 없는 옛 형식 알림은 예전처럼 보여 준다", () => {
+    const adapter = createMockRemoteAlertAdapter();
+    render(<RemoteReceiver adapter={adapter} />);
+
+    fireEvent.change(screen.getByLabelText("방 코드"), { target: { value: "pot-alarm-test" } });
+    fireEvent.click(screen.getByRole("button", { name: "알림 수신 시작" }));
+    emit(adapter, "[S2] 팔팔 끓음 · 위험도 58 · 20:31:05 · 웹캠\n물이 팔팔 끓습니다.");
+
+    const captures = (screen.queryAllByRole("img") as HTMLImageElement[]).filter((img) =>
+      img.src.startsWith("data:image/"),
+    );
+    expect(captures).toHaveLength(0);
+    expect(screen.queryByText(/단계가 바뀐 순간 보낸 화면/)).toBeNull();
+  });
+
   it("테스트 메시지도 기록에 남긴다", () => {
     const adapter = createMockRemoteAlertAdapter();
     render(<RemoteReceiver adapter={adapter} />);

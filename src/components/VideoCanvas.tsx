@@ -309,6 +309,26 @@ export function VideoCanvas() {
     video.load();
   }, [mode]);
 
+  // 재생할 영상이 없을 때(예: 샘플·모의를 보다가 `파일` 탭으로 넘어와 아직 파일을 고르지 않은 상태)도
+  // 이전 클립의 마지막 프레임이 그대로 남지 않도록 <video>를 비운다.
+  //   pause → removeAttribute("src") → load() 순서로 해야 브라우저가 마지막 프레임을 지우고 깜장 기본 화면을 그린다.
+  //   웹캠은 srcObject(MediaStream)를 쓰므로 건드리지 않는다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || videoSrc) return;
+    if (video.srcObject) return;
+    if (!video.currentSrc && video.readyState === 0) {
+      // 이미 비어 있는 화면(처음 열었을 때)이면 상태만 맞춘다.
+      setVideoReady(false);
+      return;
+    }
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    setVideoReady(false);
+    setIntrinsic({ width: 0, height: 0 });
+  }, [videoSrc, setVideoReady]);
+
   // 정적 HTML이 먼저 그려지고 하이드레이션이 늦게 끝나면, 그 사이에 이미 끝난
   // loadedmetadata 이벤트를 놓친다. readyState로 한 번 더 확인해 준비 상태를 맞춘다.
   useEffect(() => {
@@ -1197,7 +1217,9 @@ export function VideoCanvas() {
           ) : (
             <span className="rounded bg-slate-200 px-1 text-[10px] font-semibold text-slate-600">
               {mode === "webcam" || mode === "file" || (mode === "sample" && sampleLive)
-                ? "대기"
+                ? hasKey
+                  ? "VLM 응답 대기"
+                  : "대기"
                 : "실시간 아님"}
             </span>
           )}
@@ -1218,7 +1240,9 @@ export function VideoCanvas() {
             : latestCaption && liveSource
               ? latestCaption.captionKo
               : liveRunning
-                ? "첫 ROI 프레임을 기다리는 중입니다…"
+                ? hasKey && !vlmError
+                  ? "VLM 첫 응답을 기다리는 중입니다… (대기 중에는 휴리스틱 판정을 보여 주지 않습니다)"
+                  : "첫 ROI 프레임을 기다리는 중입니다…"
                 : mode === "webcam"
                   ? `카메라를 열면 ${settings.analysisIntervalSec}초마다 냄비를 분석합니다.`
                   : mode === "sample"

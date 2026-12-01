@@ -191,6 +191,25 @@ export const REMOTE = {
   maxLog: 30,
   /** ntfy 게시(POST)와 구독(SSE) 요청 제한 시간(ms). */
   sendTimeoutMs: 8000,
+  /**
+   * 단계가 바뀔 때 함께 보내는 캡처 썸네일.
+   * ntfy.sh는 text/plain 본문이 4KB(4096B)를 넘으면 글자를 버리고 **파일 첨부**로 바꾼다
+   * (2026-12-01 실제 curl로 확인: 2317B는 그대로 메시지, 4317B는 `You received a file: attachment.txt`).
+   * 그래서 본문 전체를 이 바이트 수 아래로 유지하고, 넘치면 썸네일을 더 줄인다.
+   */
+  image: {
+    maxBodyBytes: 3900,
+    /** 썸네일 가로(px) 후보. 이 순서로 줄여 가며 본문에 맞는 크기를 찾는다. */
+    widths: [240, 200, 160, 120, 96],
+    /** JPEG 품질 후보(높은 것부터). */
+    qualities: [0.55, 0.45, 0.35, 0.25, 0.18],
+    /** 인코딩 형식 후보. WebP를 지원하는 브라우저에서는 같은 화질에 파일이 작다(미지원이면 PNG로 나와 길이 검사에서 걸러진다). */
+    formats: ["image/webp", "image/jpeg"],
+    /** 본문에서 이미지 줄을 구분하는 접두어(본문 마지막 줄). */
+    linePrefix: "img:",
+    /** 수신 화면 썸네일 크기(px). */
+    displayWidth: 240,
+  },
 } as const;
 
 /**
@@ -516,6 +535,8 @@ export const MOCK_VIDEO = {
  *
  * 01_preheat는 2026-11-29에 04_scorched.mp4의 첫 컷(작은 냄비에서 물이 데워지는 장면)만
  * 잘라 낸 것이고, 02_boil은 모의 탭이 쓰는 끓는 물 클립을 같은 파일로 그대로 가리킨다(중복 저장 없음).
+ * 03_overflow는 2026-12-01에 실제로 끊어 넘치려는 장면(파스타 물 거품이 테두리까지 차오름)으로
+ * 바꿨다. 그 전에는 02_boil과 같은 파일을 가리켜 두 샘플이 같은 영상이었다.
  */
 export const SAMPLES: SampleClip[] = [
   {
@@ -566,8 +587,11 @@ export const SAMPLES: SampleClip[] = [
     id: "03_overflow",
     label: "03_overflow · 넘침 직전",
     path: "/samples/03_overflow.mp4",
-    note: "무료 스톡 클립(12초, 촬영본 전 임시)",
+    note: "거품이 냄비 테두리까지 차오르는 단일 컷(10초)",
     expectedState: "S3",
+    durationSec: 10,
+    credit: "영상: Wikimedia Commons 'Pot of pasta boiling over' — Anselm Schüler, CC BY-SA 4.0",
+    sourceUrl: "https://commons.wikimedia.org/wiki/File:Pot_of_pasta_boiling.webm",
   },
 ];
 

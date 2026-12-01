@@ -2,7 +2,8 @@
 
 // `수신` 탭. 다른 폰(공기계)이 ntfy.sh로 보낸 단계 변경 알림을 실시간으로 받아 화면에 띄운다.
 //   - `알림 수신 시작` 클릭 안에서 Web Audio를 열어 둔다(iOS Safari는 클릭 없이는 소리를 못 낸다).
-//   - EventSource('https://ntfy.sh/<방>/sse') 구독 → 도착 즉시 단계 배지·위험도·캡션·경고 띠.
+//   - EventSource('https://ntfy.sh/<방>/sse') 구독 → 도착 즉시 단계 배지·위험도· 캡션·경고 띠.
+//   - 단계가 바뀐 알림에는 그 순간 화면의 작은 캡처(썸네일)가 함께 온다(옛 알림에는 없다).
 //   - S2 이상이면 짧은 경고음(음소거 가능).
 //   - `음성 안내`가 켜져 있으면 받은 알림의 단계가 바뀔 때 한국어로도 읽는다
 //     (경고음이 먼저 울리고 `SPEECH.beepGapMs` 뒤에 말한다).
@@ -77,6 +78,14 @@ function AlertRow({ alert }: { alert: ReceivedAlert }) {
           </span>
         )}
       </span>
+      {alert.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element -- data URL 썸네일이라 next/image 최적화 대상이 아니다.
+        <img
+          src={alert.imageUrl}
+          alt={`${alert.state ?? "알림"} 시점 캡처`}
+          className="h-9 w-16 shrink-0 rounded border border-slate-200 object-cover"
+        />
+      ) : null}
       <span className="min-w-0 flex-1 text-[11px] leading-snug text-slate-700">
         {alert.judgeSource ? `${judgeSourceLabel(alert.judgeSource)} · ` : ""}
         {alert.risk !== null ? `위험도 ${alert.risk} · ` : ""}
@@ -281,8 +290,7 @@ export function RemoteReceiver({
           ) : null}
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-              {meta && latest.state ? (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">              {meta && latest.state ? (
                 <span
                   className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-bold ${meta.chipClass}`}
                 >
@@ -311,6 +319,19 @@ export function RemoteReceiver({
               </span>
             </div>
             <p className="mt-1.5 text-[12px] leading-snug text-slate-800">{latest.captionKo}</p>
+            {latest.imageUrl ? (
+              <figure className="mt-2">
+                {/* eslint-disable-next-line @next/next/no-img-element -- data URL 썸네일이라 next/image 최적화 대상이 아니다. */}
+                <img
+                  src={latest.imageUrl}
+                  alt={`${latest.state ?? "알림"} 시점 캡처`}
+                  className="w-full max-w-[240px] rounded-md border border-slate-200"
+                />
+                <figcaption className="mt-0.5 text-[10px] text-slate-500">
+                  단계가 바뀐 순간 보낸 화면(작은 썸네일) · 영상은 보내지 않습니다
+                </figcaption>
+              </figure>
+            ) : null}
             {meta ? (
               <p className="mt-1 text-[10px] text-slate-500">지금 할 일 · {meta.actionKo}</p>
             ) : null}
@@ -366,8 +387,10 @@ export function RemoteReceiver({
           </p>
         ) : null}
         <p className="text-slate-500">
-          보내는 것은 단계·위험도·판정 출처·캡션 문장뿐이고 사진·영상은 보내지 않습니다. 방 코드는
-          아는 사람이 구독할 수 있으니 시연 뒤에는 새 코드로 바꾸세요.
+          알림 본문은 머리줄(단계·위험도·시각·모드·판정 출처)과 캡션 문장이고, 단계가 바뀔 때만 그
+          순간 화면의 작은 캡처(240px 썸네일)를 한 줄로 붙입니다. 영상은 보내지 않습니다(ntfy 본문 4KB 한도
+          때문에 썸네일도 2~3KB로 줄입니다). 방 코드는 아는 사람이 구독할 수 있으니 시연 뒤에는 새 코드로
+          바꾸세요.
         </p>
       </footer>
     </section>

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { alertImageBudget, utf8Bytes } from "@/lib/alertImage";
 import { REMOTE } from "@/lib/config";
 import {
   DEFAULT_REMOTE,
@@ -201,6 +202,101 @@ describe("받은 메시지 파싱", () => {
   it("본문이 비어 있는 이벤트(keepalive 등)는 버린다", () => {
     expect(parseNtfyMessage({ event: "keepalive" } as never)).toBeNull();
     expect(parseNtfyMessage({ id: "a", time: 10, message: "" })).toBeNull();
+  });
+});
+
+describe("캐처 썸네일(단계 변화 시 함께 보내는 이미지)", () => {
+  const IMAGE = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+  const sentAt = new Date(2026, 11, 1, 14, 30, 0).getTime();
+
+  it("이미지를 주면 본문 마지막 줄에 img:data:image/... 로 붙는다", () => {
+    const text = buildAlertMessage({
+      state: "S3",
+      risk: 91,
+      captionKo: "거품이 테두리까지 차올랐습니다.",
+      sentAt,
+      mode: "file",
+      judgeSource: "vlm+embedding",
+      imageDataUrl: IMAGE,
+    });
+
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain("[S3] 넘침 위험");
+    expect(lines[1]).toBe("거품이 테두리까지 차올랐습니다.");
+    expect(lines[2]).toBe(`img:${IMAGE}`);
+  });
+
+  it("이미지 data URL이 아니면 붙이지 않는다", () => {
+    const text = buildAlertMessage({
+      state: "S3",
+      risk: 91,
+      captionKo: "거품이 차오릅니다.",
+      sentAt,
+      mode: "file",
+      imageDataUrl: "https://example.com/a.jpg",
+    });
+    expect(text.split("\n")).toHaveLength(2);
+  });
+
+  it("받은 알림에서 이미지를 꺼내고, 이미지 줄은 캐션에서 빼낸다", () => {
+    const text = buildAlertMessage({
+      state: "S4",
+      risk: 97,
+      captionKo: "냄비 바닥이 탔습니다.",
+      sentAt,
+      mode: "webcam",
+      judgeSource: "vlm",
+      imageDataUrl: IMAGE,
+    });
+    const parsed = parseAlertMessage(text, { id: "img1" });
+
+    expect(parsed?.imageUrl).toBe(IMAGE);
+    expect(parsed?.captionKo).toBe("냄비 바닥이 탔습니다.");
+    // 나머지 필드는 이미지가 없을 때와 같다.
+    expect(parsed).toMatchObject({ state: "S4", risk: 97, source: "웹캠", judgeSource: "vlm" });
+  });
+
+  it("옛 형식(이미지 없음)과 테스트 메시지는 imageUrl이 null이다", () => {
+    const legacy = "[S3] 넘침 위험 · 위험도 92 · 20:31:05 · 파일\n거품이 차오릅니다.";
+    expect(parseAlertMessage(legacy, { id: "old" })?.imageUrl).toBeNull();
+    expect(parseAlertMessage(buildTestMessage(Date.now()), { id: "t" })?.imageUrl).toBeNull();
+  });
+
+  it("data URL이 아닌 img: 줄은 이미지로 읽지 않고 캐션에 그대로 둔다", () => {
+    const text = `[S3] 넘침 위험 · 위험도 92 · 20:31:05 · 파일\n거품이 차오릅니다.\nimg: 사진 없음`;
+    const parsed = parseAlertMessage(text, { id: "bad" });
+    expect(parsed?.imageUrl).toBeNull();
+    expect(parsed?.captionKo).toContain("img: 사진 없음");
+  });
+
+  it("수신 이벤트(ntfy JSON)에서도 이미지를 읽는다", () => {
+    const text = buildAlertMessage({
+      state: "S3",
+      risk: 90,
+      captionKo: "거품이 넘칩니다.",
+      sentAt,
+      mode: "file",
+      imageDataUrl: IMAGE,
+    });
+    const parsed = parseNtfyMessage({ id: "e1", time: 1764567000, message: text });
+    expect(parsed?.imageUrl).toBe(IMAGE);
+  });
+
+  it("한글 캐션이 많아도 경상 본문은 ntfy 한도(4KB) 안에 머물게 예산을 계산한다", () => {
+    const body = buildAlertMessage({
+      state: "S3",
+      risk: 92,
+      captionKo: "흰 거품이 냄비 벽을 타고 테두리까지 차올랐습니다.",
+      sentAt,
+      mode: "file",
+      judgeSource: "vlm+embedding",
+    });
+    const budget = alertImageBudget(body);
+    expect(budget).toBeGreaterThan(2000);
+    // 이미지 줄(접두어 + data URL)까지 더해도 4KB를 넘지 않는다.
+    const imageLine = `\nimg:${IMAGE}`;
+    expect(utf8Bytes(body) + utf8Bytes(imageLine)).toBeLessThanOrEqual(REMOTE.image.maxBodyBytes);
   });
 });
 
