@@ -562,7 +562,11 @@ describe("화면 골격", () => {
   it("제목·모드 전환·모의 세션 안내·ROI 영역이 한 화면에 있다", () => {
     const { container } = render(<Home />);
 
-    expect(screen.getByRole("heading", { name: "끓어 넘침 알리미" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Stock Overflow" })).toBeTruthy();
+    expect(container.textContent).toContain("실시간 냄비 상태 알리미");
+    // 2026-12-01 사용자 요청: "주방은 소리가 없진 않으니까" — 소리 없는 주방 문구는 쓰지 않는다.
+    expect(container.textContent).not.toContain("소리 없는");
+    expect(container.textContent).not.toContain("소리없는");
     for (const label of ["모의", "샘플", "파일", "웹캠"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }

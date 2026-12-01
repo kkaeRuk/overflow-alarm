@@ -4,8 +4,8 @@
 import type { Evidence, Mode, RoiRect, Settings, StateCode } from "./types";
 
 export const APP = {
-  title: "끓어 넘침 알리미",
-  subtitle: "카메라가 끓는 상태를 문장으로 읽고, 의미로 판정합니다",
+  title: "Stock Overflow",
+  subtitle: "실시간 냄비 상태 알리미",
   stage: "3단계",
   stageNote:
     "웹캠·파일·샘플(실시간 분석)은 설정한 분석 주기(기본 3초)마다 ROI를 분석합니다. 설정에 VLM 키를 넣으면 같은 주기로 VLM 캡션 + 의미 임베딩 유사도로 판정하고, 키가 없을 때만 오프라인 휴리스틱으로 폴백합니다. 모의 세션과 샘플의 타임라인 데모는 모의 데이터입니다.",
