@@ -397,6 +397,39 @@ export class LivePipeline {
 }
 
 /**
+ * VLM이 적은 캡션에 '불로 인한 갈변·눌어붙음' 관찰이 있는지.
+ *
+ * 불투명한 액체(크림·우유·소스·국물)는 바닥을 덮어 금속 바닥이 드러나지 않고, 타기 시작해도
+ * 처음엔 검게 타기보다 갈색·누런색으로 갈변한다. 그래서 `potBottom === "normal"`·연기 없음만 보고
+ * 탄화 근거가 없다고 버리면 진짜 탄화를 놓친다(2026-12-02 사용자 지적: 생크림 탄 영상 미탐지).
+ *
+ * 다만 '탄화·검게 탔다' 같은 바닥 주장만으로는 인정하지 않는다. 기준 프레임 가드가 막는 오탐
+ * (바닥에 원래 그을음이 있는 냄비를 "바닥이 검게 탄화되었다"고 적은 응답)과 구분해야 하므로,
+ * 액체·음식의 갈색 변화나 눌어붙음처럼 바닥이 가려져 있어도 보이는 단서만 센다.
+ */
+const BROWNING_PATTERNS: RegExp[] = [
+  /갈변/,
+  /갈색으로 (변|눌|타|익|물들)/,
+  /누렇게 (변|눌|타|익)/,
+  /누런 갈색/,
+  /눌어 ?붙/,
+  /눋/,
+  /타들어/,
+  /탄 ?냄새/,
+  /brown(ing|ed)\b/i,
+  /turn(s|ed|ing)? (a )?brown/i,
+  /stick(ing|s|ked)? to the (pot|pan|bottom)/i,
+  /stuck to the (pot|pan|bottom)/i,
+  /scorch/i,
+  /caramel/i,
+];
+
+export function hasBrowningEvidence(text: string): boolean {
+  if (!text.trim()) return false;
+  return BROWNING_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
  * VLM이 적은 근거가 탄화(S4)를 뒷받침하지 않는 응답인지. 그러면 그 응답의 임베딩 판정에서 S4를
  * 후보에서 뺀다(embeddingClassifier의 `exclude`).
  *
@@ -405,14 +438,16 @@ export class LivePipeline {
  * 될 수 없으므로, 연기와 바닥 변화가 모두 없다고 적힌 응답에서는 S4를 최종 상태로 쓰지 않는다.
  *
  * 진짜 탄화는 그대로 둔다: 연기가 보이거나(smoke.present=true), 바닥이 검어졌다(darkening·blackened)고
- * 적혔으면 제외하지 않는다. VLM 스스로 S4라고 한 응답도 여기서 건드리지 않는다(그런 모순은 기준 프레임
- * 비교 중에만 `applyBaselineS4Guard`가 다룬다).
+ * 적혔거나, 불투명 액체가 갈변·눌어붙었다고 캡션에 적혔으면 제외하지 않는다. VLM 스스로 S4라고 한
+ * 응답도 여기서 건드리지 않는다(그런 모순은 기준 프레임 비교 중에만 `applyBaselineS4Guard`가 다룬다).
  */
 export function ungroundedS4(judgement: VlmJudgement): ClassificationExclusion | null {
   if (judgement.potPresent === false) return null;
   if (judgement.state === "S4") return null;
   if (judgement.evidence.smoke.present) return null;
   if (judgement.evidence.potBottom !== "normal") return null;
+  // 바닥이 크림에 가려 normal로 잡혀도 표면·가장자리 갈변·눌어붙음이 적혔으면 탄화 근거가 있다.
+  if (hasBrowningEvidence(`${judgement.captionKo} ${judgement.captionEn}`)) return null;
   return { states: ["S4"], reason: "VLM 근거에 연기가 없고 냄비 바닥도 정상이라 탄화 근거가 없음" };
 }
 
@@ -422,11 +457,21 @@ export function ungroundedS4(judgement: VlmJudgement): ClassificationExclusion |
  * 모델이 첫 프레임만 보고 S4라고 적는 일이 있어, 그런 모순된 응답을 화면 경보로 올리지 않는다.
  * 기준 프레임 없이(한 장 판정) 쓰면 진짜 탄화까지 놓칠 수 있으므로 두 장 비교일 때만 적용한다.
  * 연기가 보이거나 바닥이 검어졌다고 적혔다면(S4의 정상 근거) 그대로 둔다.
+ *
+ * 불투명 액체 탄화(2026-12-02): 크림·소스가 바닥을 덮으면 금속 바닥이 드러나지 않아 `potBottom`이
+ * normal로 잡히고 연기도 약하다. 그래도 캡션에 표면·가장자리의 갈변·눌어붙음이 적혔으면 VLM의 S4를
+ * 낮추지 않는다. 그 단서가 없는 응답(바닥만 검다고 주장)은 예전처럼 S2로 낮춘다.
  */
 export function applyBaselineS4Guard(analysis: LiveAnalysis): LiveAnalysis {
   if (analysis.state !== "S4" || analysis.potPresent === false) return analysis;
   if (analysis.evidence.smoke.present) return analysis;
   if (analysis.evidence.potBottom !== "normal") return analysis;
+  if (hasBrowningEvidence(`${analysis.captionKo} ${analysis.captionEn}`)) {
+    return {
+      ...analysis,
+      basis: `${analysis.basis} · 불투명 액체의 갈변·눌어붙음 근거가 있어 S4 유지`,
+    };
+  }
 
   const confidence = Math.min(analysis.confidence, 0.8);
   return {

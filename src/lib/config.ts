@@ -462,12 +462,15 @@ export const PROTOTYPES: Array<{
   {
     key: "S4",
     labelKo: "탄화 위험",
-    en: "Little or no water is left, the bottom of the pot is exposed and dark, and gray or black smoke rises from the sticking residue.",
-    ko: "물이 거의 남아 있지 않고 냄비 바닥이 드러나 검게 변했으며, 눌어붙은 자리에서 회색·검은 연기가 올라온다.",
+    en: "The water has boiled away or an opaque liquid such as cream or sauce has browned and stuck to the pot; the bottom is scorched and gray or black smoke rises from the burning residue.",
+    ko: "물이 거의 졸았거나 크림·소스가 갈색으로 눌어붙어 냄비 바닥이 타 들어가며, 눌어붙은 자리에서 회색·검은 연기가 올라온다.",
     koVariants: [
-      "냄비 바닥이 새까맣게 탔고 검은 연기가 피어오른다.",
-      "물기가 모두 사라지고 눌어붙은 음식이 탄화되어 연기가 난다.",
-      "바닥이 드러나 시커멓게 눌어붙었고 회색 연기가 올라온다.",
+      // 2026-12-02 보강: 기존 S4 문장이 모두 '물이 졸고 바닥이 검게 탔다'뿐이라, 생크림·우유·소스처럼
+      // 불투명한 액체가 바닥을 덮은 채 가장자리부터 갈색으로 눌어붙는 캡션이 S4에 붙지 않았다.
+      // 세 문장은 그대로 유지하되(상태마다 3개 규칙), 물이 졸은 경우와 불투명 액체 갈변 경우를 나눠 덮는다.
+      "물이 거의 졸아 냄비 바닥이 드러나 시커멓게 눌어붙었고 검은 연기가 올라온다.",
+      "생크림·우유·소스가 냄비 가장자리부터 갈색으로 눌어붙으며 타들어 가고 얇은 연기가 난다.",
+      "불투명한 액체가 바닥을 덮고 있어도 표면과 가장자리가 누렇게 갈변해 눌어붙고 탄 자국이 번진다.",
     ],
   },
   {

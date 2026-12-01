@@ -4,7 +4,7 @@ import type { EmbeddingConfig } from "@/lib/embeddingClient";
 import { STATE_ORDER } from "@/lib/config";
 import type { SampledFrame } from "@/lib/frame";
 import { prototypeTextsFor } from "@/lib/embeddingClassifier";
-import { LivePipeline, toLiveLog, ungroundedS4, type LiveEntry } from "@/lib/livePipeline";
+import { LivePipeline, hasBrowningEvidence, toLiveLog, ungroundedS4, type LiveEntry } from "@/lib/livePipeline";
 import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
 import type { StateCode } from "@/lib/types";
 import type { VlmConfig, VlmJudgement } from "@/lib/vlmClient";
@@ -850,5 +850,96 @@ describe("기준 비교 중 S4 오탐 방지", () => {
     const entry = entries.at(-1)!;
     expect(entry.analysis.state).toBe("S4");
     expect(entry.analysis.basis).not.toContain("S4를 S2로 낮춤");
+  });
+});
+
+describe("불투명 액체(생크림·소스) 탄화는 S4로 유지한다", () => {
+  const F1 = "data:image/jpeg;base64,RjE=";
+  const F2 = "data:image/jpeg;base64,RjI=";
+
+  /**
+   * 생크림이 바닥을 덮은 채 가장자리부터 갈색으로 눌어붙는 장면(2026-12-02 사용자 지적).
+   * 바닥이 안 드러나 potBottom은 normal로 잡하고 연기도 약하지만, 표면·가장자리 갈변·눌어붙음이 보인다.
+   */
+  const CREAM_BROWNING_JUDGEMENT: VlmJudgement = {
+    state: "S4",
+    risk: 96,
+    confidence: 0.85,
+    captionKo: "생크림이 냄비 가장자리부터 갈색으로 눌어붙으며 타들어 가고 연기가 얇게 납니다.",
+    captionEn: "The cream is browning and sticking to the rim of the pot, with thin smoke rising.",
+    evidence: {
+      ...EVIDENCE_BY_STATE.S4,
+      smoke: { present: false, color: "none" },
+      potBottom: "normal",
+    },
+    potPresent: true,
+  };
+
+  it("바닥이 가려져 potBottom이 normal이고 연기가 약해도, 캡션에 갈변·눌어붙음이 있으면 S2로 낮추지 않는다", async () => {
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => CREAM_BROWNING_JUDGEMENT,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S4");
+    expect(entry.analysis.risk).toBeGreaterThanOrEqual(85);
+    expect(entry.analysis.basis).toContain("S4 유지");
+    expect(entry.analysis.basis).not.toContain("S4를 S2로 낮춤");
+  });
+
+  it("임베딩 판정도 갈변·눌어붙음 근거가 있으면 S4를 후보에서 빼지 않는다", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(100, F1)],
+      request: async () => ({ ...CREAM_BROWNING_JUDGEMENT, state: "S2", risk: 60, confidence: 0.6 }),
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.source).toBe("vlm+embedding");
+    expect(entry.analysis.state).toBe("S4");
+    expect(entry.analysis.basis).not.toContain("S4 제외");
+  });
+
+  it("갈변·눌어붙음 단서 판별: 탄화 캡션은 인정하고, 바닥만 검다고 한 오탐 캡션은 인정하지 않는다", () => {
+    for (const text of [
+      "생크림이 가장자리부터 갈색으로 눌어붙고 수증기가 올라온다.",
+      "우유가 바닥에 눌어붙어 누렇게 변했다.",
+      "소스가 갈변하며 타들어 간다.",
+      "The sauce is browning and sticking to the pot.",
+    ]) {
+      expect(hasBrowningEvidence(text)).toBe(true);
+    }
+    for (const text of [
+      // 빈 냄비의 기존 그을음을 S4로 오탐하던 캡션(가드가 계속 S2로 낮춰야 한다)
+      "냄비가 보이며 바닥이 검게 탄화되었습니다.",
+      "A pot is visible and its bottom is blackened.",
+      "냄비 안에 크림이 부어지고 있습니다.",
+    ]) {
+      expect(hasBrowningEvidence(text)).toBe(false);
+    }
+  });
+
+  it("S4 제외 판단도 갈변·눌어붙음 캡션이면 서지 않는다", () => {
+    expect(ungroundedS4({ ...CREAM_BROWNING_JUDGEMENT, state: "S2" })).toBeNull();
+    // 갈변 단서가 없는 크림 붓기 캡션은 예전처럼 S4 후보에서 뺈다.
+    expect(
+      ungroundedS4({
+        ...CREAM_BROWNING_JUDGEMENT,
+        state: "S2",
+        captionKo: "냄비 안에 크림이 부어지고 있습니다.",
+        captionEn: "Cream is being poured into the pot.",
+      }),
+    ).not.toBeNull();
   });
 });

@@ -156,6 +156,18 @@ describe("근거 없는 상태 제외", () => {
       expect(variants).toContain(word);
     }
   });
+
+  it("S4 기준 문장이 물이 졸은 경우와 불투명 액체의 갈변·눌어붙음을 함께 덮는다", () => {
+    // 2026-12-02 사용자 지적: S4 문장이 모두 '물이 졸고 바닥이 검게 탔다'뿐이라
+    // "생크림이 갈색으로 눌어붙는다" 캡션이 S4에 붙지 않았다.
+    const variants = prototypeTextsFor("S4").join(" ");
+    for (const word of ["크림", "우유", "소스", "갈색", "눌어붙", "바닥을 덮"]) {
+      expect(variants).toContain(word);
+    }
+    // 물이 졸아 바닥이 드러난 경우도 그대로 남아 있다.
+    expect(variants).toContain("물이 거의 졸아");
+    expect(variants).toContain("검은 연기");
+  });
 });
 
 describe("프로토타입 임베딩 캐시", () => {

@@ -81,8 +81,8 @@ describe("기준 프레임과 두 장 비교", () => {
     for (const word of ["그을음", "코팅", "무쇠"]) {
       expect(VLM_PROMPT).toContain(word);
     }
-    // S4는 "물이 졸아 없어짐 + 새 검은 변화/연기"를 모두 만족할 때만
-    expect(VLM_PROMPT).toContain("S4(탄화 위험)는 두 가지를 모두 만족할 때만");
+    // S4는 "물이 졸아 없어짐 + 새 검은 변화/연기" 또는 "불투명 액체의 갈변·눌어붙음"일 때
+    expect(VLM_PROMPT).toContain("S4(탄화 위험)는 Image 1(기준)에 없던 탄화·갈변 징후");
     expect(VLM_PROMPT).toContain("smoke.present=true");
     // pot_present는 현재 프레임만 보고 판단한다.
     expect(VLM_PROMPT).toContain("pot_present는 Image 2(현재 프레임)만 보고");
@@ -97,6 +97,20 @@ describe("기준 프레임과 두 장 비교", () => {
     // 흰 액체를 거품(S3)·탄화(S4)로 보지 않는다.
     expect(VLM_PROMPT).toContain("S0(안전)다");
     expect(VLM_PROMPT).toContain("액체를 붓는 동작만으로는 단계를 올리지 않는다");
+  });
+
+  it("불투명한 액체(생크림·소스)의 갈변·눌어붙음도 S4로 판정하게 한다", () => {
+    // 2026-12-02 사용자 지적: 생크림이 바닥을 덮어 금속 바닥이 안 드러나면 S4를 못 낸다.
+    // 바닥이 드러나지 않아도 표면·가장자리 갈변·눌어붙음이면 S4라는 두 번째 경로를 반드시 둔다.
+    expect(VLM_PROMPT).toContain("불투명한 액체");
+    expect(VLM_PROMPT).toContain("바닥이 드러나지 않아도");
+    expect(VLM_PROMPT).toContain("표면이나 냄비 가장자리에 뚜렷하면 S4다");
+    expect(VLM_PROMPT).toContain("연기가 약하거나 거의 없어도 된다");
+    // 캡션에도 액체 표면·가장자리의 색 변화와 눌어붙은 자국을 적게 한다(임베딩 입력이 캡션이다).
+    expect(VLM_PROMPT).toContain("불투명한 액체(크림·우유·소스·국물)가 담긴 장면이면");
+    expect(VLM_PROMPT).toContain("눌어붙은 자국이 있는지도 caption_ko에 적는다");
+    // 기준 프레임 규칙(빈 냄비 그을음 오탐 방지)은 그대로 유지된다.
+    expect(VLM_PROMPT).toContain("Image 1(기준)에 이미 있던 그을음");
   });
 
   it("캡션에 기준 프레임과 견주는 말을 쓰지 않게 한다(기준과 비슷하다 → S0 오독 방지)", () => {
@@ -128,8 +142,23 @@ describe("기준 프레임과 두 장 비교", () => {
       const body = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL, baseline).body);
       const content = body.messages[1].content as Array<Record<string, unknown>>;
       expect(content.filter((part) => part.type === "image_url")).toHaveLength(1);
-      expect(content[1]).toEqual({ type: "image_url", image_url: { url: DATA_URL, detail: "low" } });
+      expect(content[1]).toEqual({ type: "image_url", image_url: { url: DATA_URL, detail: "high" } });
     }
+  });
+
+  it("현재 프레임(Image 2)은 detail high로, 기준 프레임(Image 1)은 low로 보낸다", () => {
+    // low(512×512)로 내려 보내면 밝은 크림 표면의 얇은 갈변·연기가 뭉개져 S4를 놓쳤다(2026-12-02).
+    const body = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL, BASELINE).body);
+    const content = body.messages[1].content as Array<Record<string, unknown>>;
+    const images = content.filter((part) => part.type === "image_url");
+    expect((images[0].image_url as Record<string, unknown>).detail).toBe("low");
+    expect((images[1].image_url as Record<string, unknown>).detail).toBe("high");
+
+    const single = JSON.parse(buildOpenAiRequest(OPENAI, DATA_URL).body);
+    const singleImages = (single.messages[1].content as Array<Record<string, unknown>>).filter(
+      (part) => part.type === "image_url",
+    );
+    expect((singleImages[0].image_url as Record<string, unknown>).detail).toBe("high");
   });
 
   it("Gemini 요청도 기준 프레임을 먼저, 현재 프레임을 다음에 넣는다", () => {
