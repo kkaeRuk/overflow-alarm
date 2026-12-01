@@ -68,6 +68,18 @@ Next.js (App Router) + TypeScript strict + Tailwind CSS + Recharts + zustand
   거품·수증기·연기·바닥 상태를 항상 적게 한다. ③ `PROTOTYPES` S0 문장이 물뿐 아니라 크림·국물 같은 액체를
   덮는다. ④ 원격 알림 첫 줄에 선택 토큰 `판정 VLM + 임베딩`/`판정 VLM`/`판정 휴리스틱`을 붙이고(모의 판정은
   생략), 수신 탭이 `판정 출처` 배지로 보여 준다(`ReceivedAlert.judgeSource`, 옛 본문은 배지 없음).
+- 추가(2026-12-01): **원격 알림에 단계 변화 캡처 썸네일**. 단계가 실제로 바뀐 알림에만, 그 순간 화면의 ROI
+  크롭을 canvas로 240px 이하 WebP/JPEG로 줄여 본문 마지막 줄 `img:data:image/...`로 붙인다(`src/lib/alertImage.ts`).
+  ntfy.sh는 본문 4KB 초과 시 글자를 버리고 파일 첨부로 바꾸므로(4,317B 실측 → `You received a file: attachment.txt`),
+  머리줄·캡션을 뺀 남은 바이트 안에 들어가는 크기만 쓴다(`alertImageBudget`). 이미지 붙은 전송이 실패하면 텍스트만
+  한 번 더 보낸다. 수신 탭은 `ReceivedAlert.imageUrl`로 상세 카드(240px)와 기록 줄 썸네일에 보여 주고, 이미지가
+  없는 옛 본문·테스트 메시지는 예전처럼 표시한다.
+- 추가(2026-12-01): **VLM 첫 응답 전 휴리스틱 미표시**. 키가 있는데 아직 VLM 응답도 실패도 없으면(`lastVlm===null
+  && !vlmFailed`) `onEntry`를 부르지 않고, VLM 실패 뒤에만 휴리스틱 폴백을 내보낸다(재성공 시 해제). 화면은 배지
+  `VLM 응답 대기`·문구 "VLM 첫 응답을 기다리는 중입니다…"로 대기 상태를 알린다.
+- 추가(2026-12-01): **03_overflow 샘플을 실제 끓어 넘치는 영상으로 교체**, **파일 탭 전환 시 화면 까맣게 초기화**
+  (`videoSrc`가 null이고 `srcObject`가 없으면 `pause()` → `removeAttribute("src")` → `load()`, `videoReady`·
+  `intrinsic` 초기화).
 - 다음: 4단계 위험 알림 오버레이, 5단계 내보내기, 판정 확률 스무딩
 
 ## 파일 지도

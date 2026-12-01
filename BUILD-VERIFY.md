@@ -917,3 +917,89 @@ ntfy 이벤트 파싱, 송신 훅(보냄/안 보냄/실패 표시), 수신 화�
   응답이 짧아 키를 빠뜨리는 모델에서는 이 가드가 진짜 탄화를 낮출 여지가 남는다.
 - 판정 출처는 **모드와 별개**로 보낸다. 옛 앱(이전 배포)으로 받으면 `판정 …` 토큰이 무시되어 배지가 보이지 않는다.
   ntfy 앱 푸시에는 본문 그대로 `· 판정 VLM + 임베딩`이 보인다.
+
+## 2026-12-01 (2차) — 넘침 샘플 교체 · VLM 대기 중 휴리스틱 미표시 · 파일 탭 초기화 · 원격 알림 캡처
+
+사용자 요청 네 가지를 함께 처리했다.
+① 샘플 `03_overflow.mp4`를 실제로 끓어 넘치는 영상으로 교체, ② VLM 키가 있으면 첫 응답 전에는 휴리스틱 판정을
+화면·로그에 올리지 않음, ③ 샘플·모의에서 `파일` 탭으로 넘어오면 화면을 까맣게 초기화, ④ 원격 알림에 단계 변화
+시점의 캡처 썸네일을 함께 보내고 수신 탭에 표시.
+
+### ① 03_overflow.mp4 교체
+
+- 그 전까지 `03_overflow.mp4`는 `02_boil`이 쓰는 `mock_boiling.mp4`와 **같은 파일**(Pexels 20711894)이었다(md5 동일).
+- 새 원본: Wikimedia Commons [Pot of pasta boiling](https://commons.wikimedia.org/wiki/File:Pot_of_pasta_boiling.webm)
+  — Anselm Schüler, 2022, **CC BY-SA 4.0**, WebM 2096×1566(4:3), 5.0초. 파스타 삶는 냄비에 흰 거품이 벽을 타고
+  테두리 위까지 차오르는 **단일 컷**임을 1초 간격 프레임(10장)·4fps 프레임(16장)을 뽑아 눈으로 확인했다.
+- 인코딩: `crop=2096:1179:0:200 → setpts=2.0*PTS → fps=25 → scale=1280:720 → setsar=1`,
+  H.264(CRF 23), `-an`, `+faststart` → 10.0초, 3,398,703B(약 3.4MB). 원본 5초는 3초 분석 주기에서 판정이 한두 번만
+  쌓여, 컷을 늘리지 않고 0.5배속(프레임 복제)으로 10초로 늘렸다. 이 사실은 `config.ts` 주석과 `public/samples/README.md`에 남겼다.
+- `src/lib/config.ts` `SAMPLES`의 `03_overflow`에 `durationSec: 10`, `note`, `credit`(저작자·CC BY-SA 4.0),
+  `sourceUrl`(Commons 파일 문서)를 채웠고, `public/samples/README.md`에 교체 경위·라이선스·가공 내역 표를 추가했다.
+- 배포 확인: `https://kkaeruk.github.io/overflow-alarm/samples/03_overflow.mp4` = 3,398,703B(이전 2,842,085B).
+
+### ② VLM 첫 응답 전 휴리스틱 미표시 (`src/lib/livePipeline.ts`)
+
+- `vlmFailed` 필드 추가. `tick()`은 `config !== null && lastVlm === null && !vlmFailed`인 동안 `onEntry`를 부르지 않는다.
+- `config === null`(키 없음·제공자 없음)이면 예전처럼 휴리스틱을 내보내고, `runVlm`의 `catch`에서 `vlmFailed = true`
+  (그다음 틱부터 휴리스틱 폴백), 응답이 오면 `vlmFailed = false`로 복구한다. `reset()`·`resetAnalyzer()`도 초기화한다.
+- `VideoCanvas`는 이 구간에 배지 `VLM 응답 대기`, 문구 "VLM 첫 응답을 기다리는 중입니다… (대기 중에는 휴리스틱 판정을
+  보여 주지 않습니다)"를 보여 준다.
+- `livePipeline.test.ts`: 기존 기대값을 새 동작으로 고치고(첫 틱에 항목이 생기지 않음), "키가 있는데 첫 VLM 응답 전이면
+  휴리스틱을 내보내지 않는다"(deferred로 응답을 붙잡고 확인), "키가 없으면 첫 틱부터 휴리스틱" 테스트를 추가했다.
+
+### ③ 파일 탭 전환 시 화면 초기화 (`src/components/VideoCanvas.tsx`)
+
+- `videoSrc`가 `null`이고 `srcObject`(웹캠)가 없으면 `video.pause()` → `removeAttribute("src")` → `video.load()` 후
+  `videoReady=false`, `intrinsic={0,0}`으로 되돌린다. 웹캠 스트림은 건드리지 않는다(별도 effect 유지).
+
+### ④ 원격 알림 캡처 썸네일
+
+- **ntfy.sh 동작 실측(curl)**: 본문 2,317B → 그대로 `message`로 전달, 4,317B → `message: "You received a file:
+  attachment.txt"` + `attachment.url`로 바뀌어 단계·위험도 글자가 사라진다. 그래서 "본문 4KB 이하 유지" 방식을 택했다.
+- `src/lib/alertImage.ts`(신규): `utf8Bytes`, `alertImageBudget(text)`(4,096 − 머리줄·캡션 바이트 − 이미지 줄 접두어),
+  `makeAlertThumbnail(source, maxChars)` — ROI 크롭을 canvas에 그리고 가로 240→96px × 품질 0.55→0.18 × WebP/JPEG
+  순서로 다시 인코딩해 예산 안에 드는 첫 결과를 쓴다(가장 작아도 넘치면 null).
+- `remoteAlert.ts`: `buildAlertMessage({ imageDataUrl })`가 본문 마지막 줄에 `img:<data URL>`을 붙이고,
+  `parseAlertMessage`가 그 줄을 캡션에서 빼 `ReceivedAlert.imageUrl`로 담는다(`data:image/`가 아닌 `img:` 줄은 무시).
+- `useRemoteAlertSender`: 단계가 바뀐 한 건에만(기존 `shouldSendAlert`), 보낼 때 `store.roiPreview`를 한 번 읽어
+  썸네일을 만들어 붙인다. 이미지 붙은 전송이 실패하면 **텍스트만으로 한 번 더** 보낸다.
+- `RemoteReceiver`: 상세 카드에 240px 캡처(`단계가 바뀐 순간 보낸 화면(작은 썸네일) · 영상은 보내지 않습니다`),
+  기록 줄에 64×36 썸네일. 하단 안내 문구를 실제 동작(단계 변화 시 썸네일 동봉)에 맞게 고쳤다.
+- 테스트 추가: `remoteAlert.test.ts` 6(이미지 줄 형식·data URL 아닌 값 무시·파싱·옛 형식/테스트는 null·
+  비-data URL `img:` 줄 보존·ntfy JSON·예산), `useRemoteAlertSender.test.tsx` 4(이미지 동봉·같은 단계 반복 시 미전송·
+  캡처 없으면 텍스트만·이미지 전송 실패 시 텍스트 폴백), `components/remoteAlert.test.tsx` 2(썸네일 표시·옛 형식).
+
+### 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npx tsc --noEmit` | **성공**(strict) |
+| `npm run lint` (`eslint`) | **통과, 0 problems** |
+| `npm test` (`vitest run`) | **330 tests passed / 18 files** (317 → 330) |
+| `GITHUB_PAGES=true NEXT_PUBLIC_BASE_PATH=/overflow-alarm npm run build` | **성공**, 정적 3페이지 |
+
+**main / gh-pages**
+- main: `9be3853` fix: 넘침 샘플 실제 영상 교체·VLM 첫 응답 전 휴리스틱 미표시·파일 탭 화면 초기화 + 원격 알림 캡처 썸네일
+- gh-pages: `81045f6` deploy: 넘침 샘플 실제 영상·VLM 대기 휴리스틱 미표시·파일 탭 초기화·원격 알림 캡처 썸네일
+
+### 실 브라우저 확인 (Chrome, https://kkaeruk.github.io/overflow-alarm/?v=21)
+
+| 확인 | 결과 |
+|---|---|
+| 샘플 03_overflow | 새 영상이 재생됨(00:03/00:10, 냄비 거품이 테두리까지 차오른 장면), 하단 출처 링크 `Wikimedia Commons` — 스크린샷 `browser/sample03-new-2026-12-01-144212.png` |
+| 샘플 → 파일 탭 | 영상 영역이 어두운 기본 배경 + "아래에서 영상 파일을 선택해 주세요."로 비워짐. `<video>`는 `src` 속성 null, `readyState 0`, `videoWidth 0` — 스크린샷 `browser/file-tab-black-2026-12-01-144225.png` |
+| 모의(45초 완주) → 파일 탭 | 같은 방식으로 초기화(직전 45초 화면 잔상 없음) — 스크린샷 `browser/mock-to-file-black-2026-12-01-144401.png` |
+| 송신→ntfy→수신(모의 2배속, S0→S4) | 수신 탭에 5건 도착, 각 건에 썸네일. 상세 카드 `S4 · 탄화 위험 · 위험도 93`, 캡처 240×135 WebP 1.9~2.8k자 — 스크린샷 `browser/receive-images-2026-12-01-144333.png` |
+| ntfy 본문 확인 | `json?poll=1`로 5건 모두 `event: message`(첨부로 바뀌지 않음), 본문 2,101~2,989B, 모두 `img:data:image/` 줄 포함 |
+| 콘솔·리소스 | JS 오류 0건, `unhandledrejection` 0건, 실패한 정적 리소스 0건 |
+
+### 확인하지 못한 것
+
+- **실제 VLM 키로 "첫 응답 대기" 화면을 눈으로 보지는 못했다.** 검증 브라우저에 키가 없어(키 없음 경로 = 휴리스틱) 대기
+  구간이 생기지 않는다. 대기·폴백·복구 동작은 `livePipeline.test.ts`로만 확인했다. 폰에서 키를 넣고 샘플 실시간 분석을
+  켜면, 첫 응답 전에는 배지가 `VLM 응답 대기`로 남고 응답이 오면 VLM 판정으로 바뀌는지 한 번 눈으로 보면 된다.
+- 캡처 썸네일이 **깨진 본문**(4KB 초과)으로 갈 때의 서버 응답은 실측하지 않았다. 현재 구현은 예산 계산으로 4KB를 넘기지
+  않고, 실패 시 텍스트만 재전송한다.
+- iOS Safari에서 WebP `toDataURL`이 PNG로 떨어지는 경우 가장 작은 조합도 예산을 넘겨 이미지 없이 텍스트만 갈 수 있다
+  (의도된 폴백).
