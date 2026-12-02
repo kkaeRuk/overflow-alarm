@@ -296,6 +296,13 @@ export class LivePipeline {
     t: number,
     startedAt: number,
   ): Promise<void> {
+    // 프로토타입 임베딩을 VLM 요청과 **병렬로** 먼저 띄운다.
+    // 예전에는 VLM 응답을 받은 뒤 classify()에서 처음 불렀기 때문에, 첫 판정의 지연이
+    // (VLM 왕복) + (프로토타입 임베딩 왕복)으로 더해졌다. 캐시는 세션에서 한 번만 채우므로
+    // 지금 미리 시작해 두면 첫 응답부터 캐시를 맞아 바로 분류한다(2026-12-02 사용자 요청:
+    // 샘플 화면에서 VLM 결과가 너무 늦게 나온다).
+    this.prefetchPrototypes();
+
     // 기준 비교 중이면 S4의 근거가 스스로 어긋난 응답을 한 단계 낮춘다.
     const finalize = (analysis: LiveAnalysis): LiveAnalysis =>
       baselineDataUrl ? applyBaselineS4Guard(analysis) : analysis;
@@ -370,6 +377,21 @@ export class LivePipeline {
     } finally {
       this.vlmInFlight = false;
     }
+  }
+
+  /**
+   * 상태 프로토타입 임베딩을 미리 시작해 둔다(VLM 응답을 기다리지 않는다).
+   * 임베딩 구성이 없으면(키 없음·제공자 없음) 아무것도 하지 않고, 캐시에 이미 있으면
+   * 같은 약속을 돌려주고 끝난다(중복 호출 없음).
+   * 여기서 생기는 실패는 삼킨다 — 처리하지 않은 약속 거부를 만들지 않으면서, 같은 응답의
+   * classify()가 캐시에서 지워진 키로 다시 시도해 기존 폴백(임베딩 실패 시 VLM 힌트)을 그대로 쓴다.
+   */
+  private prefetchPrototypes(): void {
+    const embeddingConfig = this.options.getEmbedding?.() ?? null;
+    if (!embeddingConfig) return;
+    void this.prototypes.get(embeddingConfig).catch(() => {
+      // 실패는 classify()가 다시 시도하며 onEmbeddingError로 화면에 알린다.
+    });
   }
 
   /** 캡션 임베딩 → 5개 상태 프로토타입과 비교. 프로토타입은 캐시에서 온다. */

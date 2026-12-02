@@ -29,6 +29,11 @@ import {
 } from "@/lib/roi";
 import { clamp, formatClock, formatLatency } from "@/lib/util";
 import {
+  createLoopClock,
+  observeVideoSeconds,
+  resetLoopClock,
+} from "@/lib/videoClock";
+import {
   displayAspect,
   fitVideoBox,
   normalizedFromScreenOffset,
@@ -139,6 +144,8 @@ export function VideoCanvas() {
   const liveIdRef = useRef(0);
   // 탐색 바로 위치를 옮겼을 때 분석기 상태를 되돌리기 위해 파이프라인을 들고 있는다.
   const pipelineRef = useRef<LivePipeline | null>(null);
+  // 샘플 반복 재생에서도 t축(차트·로그 시간)이 0으로 돌아가지 않도록 누적하는 시계.
+  const sampleClockRef = useRef(createLoopClock());
 
   const [box, setBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
   // 영상 원본 크기(videoWidth × videoHeight). 회전한 칸의 비율을 이 값에서 계산한다.
@@ -148,7 +155,7 @@ export function VideoCanvas() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState<number>(PLAYBACK.speeds[0]);
+  const [playbackRate, setPlaybackRate] = useState<number>(PLAYBACK.defaultSpeed);
   const [webcamStatus, setWebcamStatus] = useState<WebcamStatus>("idle");
   const [webcamAttempt, setWebcamAttempt] = useState(0);
   // 파이프라인이 잡은 기준 프레임(조리 시작 정상 상태)의 작은 미리보기. store에는 두지 않는다.
@@ -362,6 +369,24 @@ export function VideoCanvas() {
           : 1;
   }, [playbackRate, mockRate, mode, videoSrc, videoReady]);
 
+  // 샘플 실시간 분석을 켜면 0.5x로 시작한다. 클립이 5.5·10·12.4초로 짧아 1x에서는 3초 주기
+  // VLM 응답이 한두 번밖에 쌓지 않는다. 배속 버튼을 누르면 그 값이 이긴다(토글을 다시 켜기 전까지).
+  // 모의·파일 모드의 기본 배속은 예전과 같이 1x다.
+  // (effect에서 setState하지 않고, 소스가 바뀐 렌더에서 한 번만 맞춘다.
+  //  타이핑·조정 중 재생을 막지 않기 위해 아래 탐색 바 초기화와 같은 방식이다.)
+  const [speedSource, setSpeedSource] = useState(`${mode}|${sampleLive}`);
+  if (speedSource !== `${mode}|${sampleLive}`) {
+    setSpeedSource(`${mode}|${sampleLive}`);
+    setPlaybackRate(
+      mode === "sample" && sampleLive ? PLAYBACK.sampleLiveSpeed : PLAYBACK.defaultSpeed,
+    );
+  }
+
+  // 다른 클립·파일을 열면 누적 시계도 처음부터 다시 센다.
+  useEffect(() => {
+    resetLoopClock(sampleClockRef.current, 0);
+  }, [videoSrc]);
+
   // 다른 클립이나 파일을 열면 탐색 바의 시간을 처음으로 돌린다.
   // (렌더 중 조정 패턴: effect 안에서 setState하지 않고 소스가 바뀐 순간 한 번만 맞춘다)
   const [timelineSrc, setTimelineSrc] = useState<string | null>(videoSrc ?? null);
@@ -504,10 +529,17 @@ export function VideoCanvas() {
       },
       getEmbedding: () => activeEmbedding(useSessionStore.getState().vlm),
       // 파일·샘플 실시간 분석은 영상 재생 위치를 로그·차트의 시간축으로 쓴다(탐색 바와 같은 축).
+      // 샘플은 반복 재생되므로 currentTime이 0으로 돌아가도 t가 뒤로 가지 않게 누적한다.
       getVideoSeconds: () => {
         const video = videoRef.current;
         if (!video || mode === "webcam") return null;
-        return Number.isFinite(video.currentTime) ? video.currentTime : null;
+        if (!Number.isFinite(video.currentTime)) return null;
+        if (mode !== "sample") return video.currentTime;
+        return observeVideoSeconds(
+          sampleClockRef.current,
+          video.currentTime,
+          Number.isFinite(video.duration) ? video.duration : null,
+        );
       },
       onEntry: (entry) => {
         const store = useSessionStore.getState();
@@ -659,6 +691,8 @@ export function VideoCanvas() {
     } else if (store.mode === "sample" || store.mode === "file") {
       store.pruneLiveAfter(seconds);
     }
+    // 뒤로 감기는 반복 재생과 구분할 수 없으므로, 이동한 지점부터 누적 시계를 다시 센다.
+    if (store.mode === "sample") resetLoopClock(sampleClockRef.current, seconds);
     pipelineRef.current?.resetAnalyzer();
     latestFrameRef.current = null;
   }, []);
@@ -724,6 +758,7 @@ export function VideoCanvas() {
     // 샘플을 처음부터 다시 보면 판정도 0초부터 다시 쌓는다.
     if (mode === "sample") useSessionStore.getState().resetSample();
     if (mode === "file") useSessionStore.getState().resetLive();
+    if (mode === "sample") resetLoopClock(sampleClockRef.current, 0);
     video.currentTime = 0;
     setCurrentTime(0);
     pipelineRef.current?.resetAnalyzer();
@@ -809,7 +844,7 @@ export function VideoCanvas() {
             className="h-full w-full object-contain"
             playsInline
             muted
-            loop={mode === "mock"}
+            loop={mode === "mock" || mode === "sample"}
             preload="auto"
             src={videoSrc ?? undefined}
             onLoadedMetadata={() => {
@@ -831,15 +866,28 @@ export function VideoCanvas() {
               const value = event.currentTarget.duration;
               if (Number.isFinite(value) && value > 0) setDuration(value);
             }}
-            onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+            onTimeUpdate={(event) => {
+              const video = event.currentTarget;
+              setCurrentTime(video.currentTime);
+              // 샘플은 반복 재생되므로 여기서 자주(약 4회/초) 관측해 누적해 둔다.
+              // 2x 배속처럼 한 번의 분석 주기 동안 한 바퀴를 넘길 수 있는 경우에도
+              // 반복을 놓치지 않게 하기 위해서다(분석 주기마다 한 번만 보면 바퀴를 건너뛸 수 있다).
+              if (mode === "sample") {
+                observeVideoSeconds(
+                  sampleClockRef.current,
+                  video.currentTime,
+                  Number.isFinite(video.duration) ? video.duration : null,
+                );
+              }
+            }}
             onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onEnded={(event) => {
               // 끝 지점에 그대로 두면 브라우저가 검은 화면을 그리는 경우가 있다.
-              // 마지막 프레임을 보여 주도록 아주 조금 되감아 멈춘다(모의 모드는 loop라 해당 없음).
+              // 마지막 프레임을 보여 주도록 아주 조금 되감아 멈춘다(모의·샘플 모드는 loop라 해당 없음).
               const video = event.currentTarget;
-              if (mode === "mock") return;
+              if (mode === "mock" || mode === "sample") return;
               if (Number.isFinite(video.duration) && video.duration > 0.3) {
                 video.currentTime = Math.max(0, video.duration - 0.1);
               }
@@ -1278,6 +1326,8 @@ export function VideoCanvas() {
         <p className="mt-1 text-[10px] leading-snug text-slate-400">
           {sampleLive ? `${HELP_TEXT.sampleLive} ` : `${HELP_TEXT.sampleSimulated} `}
           지금 들어 있는 {SAMPLES.map((clip) => clip.id.slice(0, 2)).join("·")} 클립은 직접 촬영본(11/30 예정) 전까지 쓰는 무료 스톡 영상입니다.
+          {" "}
+          {HELP_TEXT.sampleLoop}
           {sample?.credit ? (
             <>
               {" "}

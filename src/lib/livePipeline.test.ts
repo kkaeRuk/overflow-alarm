@@ -40,6 +40,11 @@ function fakeEmbedding(captionCode: StateCode = "S3") {
   );
 }
 
+/** 캡션 1문장 임베딩 호출만 골라낸다(상태마다 3문장인 프로토타입 선로딩 호출과 구분). */
+function captionEmbeddingCalls(requestEmbedding: ReturnType<typeof vi.fn>) {
+  return requestEmbedding.mock.calls.filter((call) => (call[1] as string[]).length === 1);
+}
+
 function makeFrame(value = 120, dataUrl = "data:image/jpeg;base64,QUJD"): SampledFrame {
   const width = 8;
   const height = 8;
@@ -348,6 +353,65 @@ describe("실시간 분석 파이프라인", () => {
     expect(requestEmbedding.mock.calls[2][1]).toHaveLength(1);
   });
 
+  it("VLM을 부를 때 프로토타입 임베딩을 응답 전에 병렬로 먼저 띄운다", async () => {
+    const pending = deferred<VlmJudgement>();
+    const { pipeline, requestEmbedding } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      request: () => pending.promise,
+    });
+    await pipeline.tick();
+
+    // VLM 응답이 아직 안 왔는데도 프로토타입 변형 문장 임베딩은 이미 나가 있다(직렬이던 예전에는 0회).
+    const prototypeTextCount = STATE_ORDER.reduce(
+      (total, code) => total + prototypeTextsFor(code).length,
+      0,
+    );
+    expect(requestEmbedding).toHaveBeenCalledTimes(1);
+    expect(requestEmbedding.mock.calls[0][1]).toHaveLength(prototypeTextCount);
+
+    pending.resolve(JUDGEMENT);
+    await flush();
+
+    // 응답이 온 뒤에는 캐시를 맞아 캡션 1문장만 임베딩한다(프로토타입 왕복이 더해지지 않는다).
+    expect(requestEmbedding).toHaveBeenCalledTimes(2);
+    expect(requestEmbedding.mock.calls[1][1]).toEqual([JUDGEMENT.captionKo]);
+  });
+
+  it("선로딩이 실패한 응답은 VLM 힌트로 폴백하고, 다음 틱에 다시 시도한다", async () => {
+    let prototypeAttempts = 0;
+    const { pipeline, entries, embeddingErrors, advance } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      requestEmbedding: async (_config, texts) => {
+        if (texts.length > 1) {
+          prototypeAttempts += 1;
+          // 선로딩(첫 호출)만 실패시키고, 다음 틱의 재시도부터는 성공시킨다.
+          if (prototypeAttempts === 1) throw new Error("프로토타입 임베딩 일시 오류");
+          return texts.map((text) => axisVector(stateOfText(text), 0));
+        }
+        return [axisVector("S3")];
+      },
+    });
+    await pipeline.tick();
+    await flush();
+
+    // 이번 응답은 예전과 같은 안전 폴백(VLM 힌트)으로 내보내고 오류를 알린다.
+    expect(prototypeAttempts).toBe(1);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].source).toBe("vlm");
+    expect(entries[0].error).toContain("일시 오류");
+    expect(embeddingErrors.at(-1)).toContain("일시 오류");
+
+    // 다음 분석 주기에는 캐시가 비어 있어 다시 시도하고, 이번에는 임베딩 판정까지 간다.
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+    expect(prototypeAttempts).toBe(2);
+    expect(entries.at(-1)?.source).toBe("vlm+embedding");
+    expect(embeddingErrors.at(-1)).toBeNull();
+  });
+
   it("VLM 힌트와 임베딩 최상위가 다르면 판정 보류를 남긴다", async () => {
     const { pipeline, entries } = build({
       vlm: CONFIG,
@@ -392,7 +456,7 @@ describe("실시간 분석 파이프라인", () => {
     expect(embeddingErrors.at(-1)).toContain("500");
   });
 
-  it("VLM 자체가 실패하면 그 틱에는 아무것도 올리지 않고 임베딩도 부르지 않는다", async () => {
+  it("VLM 자체가 실패하면 그 틱에는 아무것도 올리지 않고 캡션 임베딩도 부르지 않는다", async () => {
     const { pipeline, entries, requestEmbedding } = build({
       vlm: CONFIG,
       embedding: EMBEDDING_CONFIG,
@@ -404,7 +468,8 @@ describe("실시간 분석 파이프라인", () => {
     await flush();
 
     expect(entries).toHaveLength(0);
-    expect(requestEmbedding).not.toHaveBeenCalled();
+    // 프로토타입은 VLM과 병렬로 미리 띄우지만(2026-12-02), 응답을 못 받았으므로 캡션 1문장은 부르지 않는다.
+    expect(captionEmbeddingCalls(requestEmbedding)).toHaveLength(0);
   });
 
   it("VLM이 냄비를 못 찾으면 미탐지 한 건만 남기고 임베딩 판정을 돌리지 않는다", async () => {
@@ -425,8 +490,8 @@ describe("실시간 분석 파이프라인", () => {
     // VLM이 실제로 본 장면 설명을 그대로 캡션으로 남긴다.
     expect(entry.analysis.captionKo).toBe(NO_POT_JUDGEMENT.captionKo);
     expect(entry.analysis.basis).toContain("미탐지");
-    // 5단계 분류(프로토타입·캡션 임베딩)를 부르지 않는다.
-    expect(requestEmbedding).not.toHaveBeenCalled();
+    // 5단계 분류(캡션 임베딩)를 부르지 않는다. 프로토타입은 VLM과 병렬로 이미 띄워 둔 것뿐이다.
+    expect(captionEmbeddingCalls(requestEmbedding)).toHaveLength(0);
 
     const log = toLiveLog(entry, "live-2-0");
     expect(log.potPresent).toBe(false);

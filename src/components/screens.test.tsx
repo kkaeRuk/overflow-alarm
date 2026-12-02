@@ -31,6 +31,7 @@ function resetStore() {
     mockPlaying: false,
     mockRate: 1,
     sampleElapsed: 0,
+    sampleLive: false,
     vlm: EMPTY_VLM,
     liveSource: null,
     vlmError: null,
@@ -378,7 +379,7 @@ describe("탐색 바·건너뛰기·배속", () => {
     expect(screen.getByRole("slider", { name: "재생 위치" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "5초 뒤로" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "5초 앞으로" })).toBeTruthy();
-    for (const rate of ["1x", "1.5x", "2x"]) {
+    for (const rate of ["0.5x", "1x", "1.5x", "2x"]) {
       expect(screen.getByRole("button", { name: rate })).toBeTruthy();
     }
     expect(container.textContent).toContain("00:00 / 00:00");
@@ -471,6 +472,54 @@ describe("탐색 바·건너뛰기·배속", () => {
     expect(state.latest?.state).toBe("S1");
     expect(state.logs.at(-1)?.t).toBe(3);
     expect(container.textContent).toContain("00:03 / 00:05");
+  });
+});
+
+describe("샘플 0.5x 시작과 반복 재생", () => {
+  it("샘플 실시간 분석을 켜면 0.5x로 시작하고, 배속 버튼으로 바꿀 수 있다", () => {
+    useSessionStore.getState().setMode("sample");
+    // 배속 버튼은 영상이 준비된 뒤에 눌린다.
+    useSessionStore.setState({ videoReady: true });
+    render(<Home />);
+
+    // 타임라인 데모에서는 예전과 같이 1x다.
+    expect(screen.getByRole("button", { name: "1x" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "실시간 VLM 분석" }));
+    expect(screen.getByRole("button", { name: "0.5x" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "1x" }).getAttribute("aria-pressed")).toBe("false");
+
+    // 사용자가 누르면 그 값이 이긴다.
+    fireEvent.click(screen.getByRole("button", { name: "2x" }));
+    expect(screen.getByRole("button", { name: "2x" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "0.5x" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("모의·파일 모드의 기본 배속은 예전처럼 1x다", () => {
+    // 모의 모드
+    const mock = render(<Home />);
+    expect(screen.getByRole("button", { name: "1x" }).getAttribute("aria-pressed")).toBe("true");
+    mock.unmount();
+
+    // 파일 모드(영상 준비 후)
+    useSessionStore.getState().setMode("file");
+    useSessionStore.setState({ videoReady: true });
+    render(<Home />);
+    expect(screen.getByRole("button", { name: "1x" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("샘플 영상은 반복 재생되고, 파일 영상은 반복하지 않는다", () => {
+    useSessionStore.getState().setMode("sample");
+    const sample = render(<Home />);
+    const sampleVideo = sample.container.querySelector("video") as HTMLVideoElement;
+    expect(sampleVideo.hasAttribute("loop")).toBe(true);
+    expect(sample.container.textContent).toContain("클립이 끝나면 자동으로 반복 재생");
+    sample.unmount();
+
+    useSessionStore.getState().setMode("file");
+    const file = render(<Home />);
+    const fileVideo = file.container.querySelector("video") as HTMLVideoElement;
+    expect(fileVideo.hasAttribute("loop")).toBe(false);
   });
 });
 

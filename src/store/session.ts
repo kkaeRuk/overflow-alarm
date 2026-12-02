@@ -69,7 +69,7 @@ interface SessionState {
 
   mockElapsed: number;
   mockPlaying: boolean;
-  /** 모의 세션 배속(1·1.5·2). 타이머 간격과 영상 재생 속도를 함께 바꾼다. */
+  /** 모의 세션 배속(0.5·1·1.5·2). 타이머 간격과 영상 재생 속도를 함께 바꾼다. 기본은 1. */
   mockRate: number;
 
   /** 실시간 분석(VLM) 설정. API 키는 localStorage에만 저장한다. */
