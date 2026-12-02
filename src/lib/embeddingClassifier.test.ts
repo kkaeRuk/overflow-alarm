@@ -168,6 +168,20 @@ describe("근거 없는 상태 제외", () => {
     expect(variants).toContain("물이 거의 졸아");
     expect(variants).toContain("검은 연기");
   });
+
+  it("S4 기준 문장이 수면 감소·내벽 눌어붙은 띠도 덮는다", () => {
+    // 2026-12-02 보강: 물이 졸면 거품이 먼저 사라져 "기포 없음" 캡션이 S0로 끌려간다.
+    // 수면이 내려간 냄비 안쪽 벽에 남은 눌어붙은 띠를 S4 문장이 덮어야 임베딩이 S4를 고를 수 있다.
+    const variants = prototypeTextsFor("S4").join(" ");
+    for (const word of ["수면이 내려", "안쪽 벽", "눌어붙은 띠"]) {
+      expect(variants).toContain(word);
+    }
+    // 대표 문장(화면 표시용)도 같은 단서를 말한다.
+    expect(prototypeTextFor("S4")).toContain("수면이 내려간 안쪽 벽");
+    // 상태마다 3문장 규칙과 다른 상태의 문장은 그대로다.
+    expect(prototypeTextsFor("S4")).toHaveLength(3);
+    expect(prototypeTextsFor("S0").join(" ")).toContain("액체");
+  });
 });
 
 describe("프로토타입 임베딩 캐시", () => {

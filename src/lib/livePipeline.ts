@@ -142,6 +142,14 @@ export class LivePipeline {
    * 한 번만 다시 잡는다.
    */
   private baselinePending = false;
+  /**
+   * 이 세션에서 이미 팔팔 끓음(S2)이나 넘침 위험(S3)을 한 번이라도 관측했는지.
+   * 끓던 냄비의 물이 줄면 거품이 먼저 사라져 액면이 잔잔해지고, 그 순간 냄비 내벽에 눌어붙은 띠·물때 자국이
+   * 드러난다. 그런데 거품이 없다는 이유로 임베딩·VLM이 S0(안전)로 떨어뜨리면 진짜 탄화 시작을 놓친다.
+   * 그래서 끓음 이력이 있는 세션에서는 내벽·수면 감소 단서가 보일 때 S0 대신 S4로 잇는다(2026-12-02 요청).
+   * `reset()`(모드 변경)에서 초기화하고, `resetAnalyzer()`(같은 세션 안의 탐색)에서는 유지한다.
+   */
+  private boiledSeen = false;
 
   constructor(private readonly options: LivePipelineOptions) {
     this.now = options.now ?? (() => Date.now());
@@ -186,6 +194,7 @@ export class LivePipeline {
     this.lastVlmAt = null;
     this.lastVlm = null;
     this.vlmFailed = false;
+    this.boiledSeen = false;
     this.prototypes.clear();
     this.clearBaseline();
   }
@@ -263,7 +272,10 @@ export class LivePipeline {
       });
     } else if (!waitingFirstVlm) {
       // VLM이 없거나(config === null), 호출이 실패한 상태(vlmFailed): 휴리스틱을 그대로 흘려보낸다.
-      this.options.onEntry({ t, analysis: heuristic, source: "heuristic", latencyMs: null, error: null });
+      // 끓음 이력 뒤 내벽·수면 감소 단서가 있는 프레임이면 휴리스틱도 S0 대신 S4로 잇는다.
+      const shown = applyBoilHistoryS4Guard(heuristic, this.boiledSeen);
+      this.noteBoiling(shown);
+      this.options.onEntry({ t, analysis: shown, source: "heuristic", latencyMs: null, error: null });
     }
 
     if (!config) return;
@@ -304,8 +316,14 @@ export class LivePipeline {
     this.prefetchPrototypes();
 
     // 기준 비교 중이면 S4의 근거가 스스로 어긋난 응답을 한 단계 낮춘다.
-    const finalize = (analysis: LiveAnalysis): LiveAnalysis =>
-      baselineDataUrl ? applyBaselineS4Guard(analysis) : analysis;
+    // 그 뒤 끓음 이력 + 내벽 변화 가드를 적용한다(끓음 뒤 거품이 사라진 프레임을 S0로 떨어뜨리지 않는다).
+    const boiledBefore = this.boiledSeen;
+    const finalize = (analysis: LiveAnalysis): LiveAnalysis => {
+      const compared = baselineDataUrl
+        ? applyBaselineS4Guard(analysis, { boiled: boiledBefore })
+        : analysis;
+      return applyBoilHistoryS4Guard(compared, boiledBefore);
+    };
     const emit = (
       analysis: LiveAnalysis,
       source: "vlm" | "vlm+embedding",
@@ -313,6 +331,7 @@ export class LivePipeline {
     ) => {
       // 다음 틱부터 이 판정을 이어 쓴다(그 사이 프레임을 휴리스틱이 다르게 봐도 화면은 그대로).
       this.lastVlm = { analysis, source };
+      this.noteBoiling(analysis);
       this.options.onEntry({
         t,
         analysis,
@@ -379,6 +398,19 @@ export class LivePipeline {
     }
   }
 
+  /** 판정 하나를 끓음 이력에 기록한다(표시 상태나 VLM 힌트가 S2·S3이면 이 세션은 끓은 적이 있다). */
+  private noteBoiling(analysis: LiveAnalysis) {
+    if (analysis.potPresent === false) return;
+    if (
+      analysis.state === "S2" ||
+      analysis.state === "S3" ||
+      analysis.hint === "S2" ||
+      analysis.hint === "S3"
+    ) {
+      this.boiledSeen = true;
+    }
+  }
+
   /**
    * 상태 프로토타입 임베딩을 미리 시작해 둔다(VLM 응답을 기다리지 않는다).
    * 임베딩 구성이 없으면(키 없음·제공자 없음) 아무것도 하지 않고, 캐시에 이미 있으면
@@ -409,7 +441,8 @@ export class LivePipeline {
       throw new Error("캡션 임베딩과 프로토타입 임베딩의 차원이 다릅니다.");
     }
     // VLM이 "연기 없음 + 냄비 바닥 정상"이라고 적었는데 문장 임베딩만 S4를 1등으로 뽑는 경우를 막는다.
-    const exclusion = ungroundedS4(judgement);
+    // 단, 끓음 이력이 있는 세션에서 내벽 눌어붙음·수면 감소 단서가 있으면 정당한 S4이므로 빼지 않는다.
+    const exclusion = ungroundedS4(judgement, { boiled: this.boiledSeen });
     return classifyCaption(
       captionVector,
       prototypes,
@@ -452,6 +485,41 @@ export function hasBrowningEvidence(text: string): boolean {
 }
 
 /**
+ * 냄비 안쪽 벽(내벽)에 남은 잔여물·수면 감소 자국 단서.
+ *
+ * 물이 졸기 시작하면 거품이 먼저 사라져 액면이 잔잔해 보인다. 그때 냄비 내벽에는 수면이 내려간 자리부터
+ * 젖은 자국·말라붙은 물때·눌어붙은 띠(잔여물)가 드러난다. 캡션만 보면 "기포 없음"이 눈에 띄어 S0(안전)로
+ * 읽히지만, 직전에 끓음(S2·S3)이 있었던 세션이라면 이 자국이 탄화 시작의 신호다(2026-12-02 사용자 지적).
+ * 그래서 캡션·판정문에서 내벽 자국이나 수면 감소를 말하는 문장을 찾는 데 쓴다.
+ */
+const INNER_WALL_RESIDUE_PATTERNS: RegExp[] = [
+  /안쪽\s*벽/,
+  /내벽/,
+  /벽면/,
+  /벽에\s*(남|드러|붙|번|묻|얼룩)/,
+  /물때/,
+  /말라\s*붙/,
+  /눌어\s*붙은\s*(띠|자국|테두리|잔여물|흔적)/,
+  /(갈색|누런|누렇게|검은|하얀|회색)\s*띠/,
+  /잔여물/,
+  /수면[이가은]?\s*(내려|낮아|줄어)/,
+  /액면[이가은]?\s*(내려|낮아|줄어)/,
+  /(물|액체)[이가]\s*(줄어|졸아)/,
+  /졸아\s*(들|서|없|버)/,
+  /바닥이\s*드러/,
+  /water\s*(line|level)\s*(has\s*)?(dropped|fallen|lower)/i,
+  /inner\s*(wall|side)/i,
+  /dried[\s-]?(on|out)?\s*(ring|band|residue|mark)/i,
+  /residue\s*(ring|band|on the (inner )?wall)/i,
+  /tide\s*mark/i,
+];
+
+export function hasInnerWallResidueEvidence(text: string): boolean {
+  if (!text.trim()) return false;
+  return INNER_WALL_RESIDUE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
  * VLM이 적은 근거가 탄화(S4)를 뒷받침하지 않는 응답인지. 그러면 그 응답의 임베딩 판정에서 S4를
  * 후보에서 뺀다(embeddingClassifier의 `exclude`).
  *
@@ -463,13 +531,23 @@ export function hasBrowningEvidence(text: string): boolean {
  * 적혔거나, 불투명 액체가 갈변·눌어붙었다고 캡션에 적혔으면 제외하지 않는다. VLM 스스로 S4라고 한
  * 응답도 여기서 건드리지 않는다(그런 모순은 기준 프레임 비교 중에만 `applyBaselineS4Guard`가 다룬다).
  */
-export function ungroundedS4(judgement: VlmJudgement): ClassificationExclusion | null {
+export function ungroundedS4(
+  judgement: VlmJudgement,
+  options: { boiled?: boolean } = {},
+): ClassificationExclusion | null {
   if (judgement.potPresent === false) return null;
   if (judgement.state === "S4") return null;
   if (judgement.evidence.smoke.present) return null;
   if (judgement.evidence.potBottom !== "normal") return null;
   // 바닥이 크림에 가려 normal로 잡혀도 표면·가장자리 갈변·눌어붙음이 적혔으면 탄화 근거가 있다.
   if (hasBrowningEvidence(`${judgement.captionKo} ${judgement.captionEn}`)) return null;
+  // 끓음 이력이 있는 세션에서 내벽 눌어붙은 띠·수면 감소 자국이 적혔으면 정당한 S4다(거품이 없어도).
+  if (
+    options.boiled &&
+    hasInnerWallResidueEvidence(`${judgement.captionKo} ${judgement.captionEn}`)
+  ) {
+    return null;
+  }
   return { states: ["S4"], reason: "VLM 근거에 연기가 없고 냄비 바닥도 정상이라 탄화 근거가 없음" };
 }
 
@@ -483,8 +561,15 @@ export function ungroundedS4(judgement: VlmJudgement): ClassificationExclusion |
  * 불투명 액체 탄화(2026-12-02): 크림·소스가 바닥을 덮으면 금속 바닥이 드러나지 않아 `potBottom`이
  * normal로 잡히고 연기도 약하다. 그래도 캡션에 표면·가장자리의 갈변·눌어붙음이 적혔으면 VLM의 S4를
  * 낮추지 않는다. 그 단서가 없는 응답(바닥만 검다고 주장)은 예전처럼 S2로 낮춘다.
+ *
+ * 내벽 잔여물(2026-12-02): 끓던 냄비의 수면이 내려가면 내벽에 눌어붙은 띠·물때 자국이 드러나는데, 바닥은
+ * 액체에 가려 normal이고 연기도 약할 수 있다. `boiled`(세션 내 끓음 이력)가 있고 그런 자국이 적혔으면
+ * S4를 유지한다. 끓음 이력이 없으면(처음부터 그을음·잔여물이 있는 냄비) 예전처럼 S2로 낮춰 오탐을 막는다.
  */
-export function applyBaselineS4Guard(analysis: LiveAnalysis): LiveAnalysis {
+export function applyBaselineS4Guard(
+  analysis: LiveAnalysis,
+  options: { boiled?: boolean } = {},
+): LiveAnalysis {
   if (analysis.state !== "S4" || analysis.potPresent === false) return analysis;
   if (analysis.evidence.smoke.present) return analysis;
   if (analysis.evidence.potBottom !== "normal") return analysis;
@@ -492,6 +577,16 @@ export function applyBaselineS4Guard(analysis: LiveAnalysis): LiveAnalysis {
     return {
       ...analysis,
       basis: `${analysis.basis} · 불투명 액체의 갈변·눌어붙음 근거가 있어 S4 유지`,
+    };
+  }
+  // 2026-12-02: 물이 졸면 거품이 먼저 사라져 액면이 잔잔해지고, 내벽에 눌어붙은 띠·물때 자국만 남는다.
+  // 이때는 바닥이 액체에 가려 normal로 잡히고 연기도 약해 위의 갈변 단서가 없을 수 있다. 직전에 끓음
+  // (S2·S3)이 있었던 세션이라면 이 자국은 정당한 S4 근거이므로 S2로 깎지 않는다. 끓음 이력이 없는
+  // (처음부터 그을음·잔여물이 있는 냄비) 응답은 예전처럼 S2로 낮춰 오탐을 막는다.
+  if (options.boiled && hasInnerWallResidueEvidence(`${analysis.captionKo} ${analysis.captionEn}`)) {
+    return {
+      ...analysis,
+      basis: `${analysis.basis} · 직전 끓음 이력과 내벽 눌어붙음·수면 감소 근거가 있어 S4 유지`,
     };
   }
 
@@ -503,6 +598,39 @@ export function applyBaselineS4Guard(analysis: LiveAnalysis): LiveAnalysis {
     confidence,
     probs: probsFromState("S2", confidence),
     basis: `${analysis.basis} · 기준 대비 새 탄화 근거가 없어(연기 없음·바닥 정상) S4를 S2로 낮춤`,
+  };
+}
+
+/**
+ * 직전 끓음 이력 + 내벽 변화 가드(2026-12-02 사용자 요청).
+ *
+ * 물이 졸기 시작하면 거품이 가장 먼저 사라져 액면이 잔잔해진다. 그 순간 냄비 내벽에는 수면이 내려간
+ * 자리부터 젖은 자국·말라붙은 물때·눌어붙은 띠가 드러난다. VLM·임베딩은 "기포 없음"을 크게 보고 이
+ * 프레임을 S0(안전)로 떨어뜨리기 쉬운데, 그것이 바로 탄화가 시작되는 순간이다(생크림 탄 영상 미탐지).
+ *
+ * 그래서 이 세션에서 이미 S2(팔팔 끓음)·S3(넘침 위험)을 관측한 적이 있고, 캡션·판정문에 내벽
+ * 눌어붙음·수면 감소·갈변 단서가 있으면 표시 상태를 S4(탄화 위험)로 잇는다. 위험도는 S4 범위(≥95)보다
+ * 낮추지 않고, 확률은 S4 중심으로 다시 만든다. 끓음 이력이 없는 세션(처음부터 그을린 빈 냄비)에는
+ * 적용하지 않아 기존 오탐 차단을 그대로 유지한다.
+ */
+export function applyBoilHistoryS4Guard(
+  analysis: LiveAnalysis,
+  boiledBefore: boolean,
+): LiveAnalysis {
+  if (!boiledBefore) return analysis;
+  if (analysis.potPresent === false) return analysis;
+  if (analysis.state !== "S0" && analysis.state !== "S1") return analysis;
+  if (!hasInnerWallResidueEvidence(`${analysis.captionKo} ${analysis.captionEn}`)) return analysis;
+
+  const confidence = Math.max(analysis.confidence, 0.6);
+  return {
+    ...analysis,
+    state: "S4",
+    risk: Math.max(analysis.risk, 95),
+    confidence,
+    probs: probsFromState("S4", confidence),
+    hold: false,
+    basis: `${analysis.basis} · 세션에서 이미 끓음(S2·S3)이 있었고 내벽 눌어붙음·수면 감소 단서가 있어 ${analysis.state} 대신 S4로 이어 판정`,
   };
 }
 

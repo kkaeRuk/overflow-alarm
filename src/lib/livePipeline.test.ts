@@ -4,7 +4,7 @@ import type { EmbeddingConfig } from "@/lib/embeddingClient";
 import { STATE_ORDER } from "@/lib/config";
 import type { SampledFrame } from "@/lib/frame";
 import { prototypeTextsFor } from "@/lib/embeddingClassifier";
-import { LivePipeline, hasBrowningEvidence, toLiveLog, ungroundedS4, type LiveEntry } from "@/lib/livePipeline";
+import { LivePipeline, hasBrowningEvidence, hasInnerWallResidueEvidence, toLiveLog, ungroundedS4, type LiveEntry } from "@/lib/livePipeline";
 import { EVIDENCE_BY_STATE } from "@/lib/mockSession";
 import type { StateCode } from "@/lib/types";
 import type { VlmConfig, VlmJudgement } from "@/lib/vlmClient";
@@ -1006,5 +1006,199 @@ describe("불투명 액체(생크림·소스) 탄화는 S4로 유지한다", () 
         captionEn: "Cream is being poured into the pot.",
       }),
     ).not.toBeNull();
+  });
+});
+
+describe("직전 끓음 이력 + 내벽 변화 가드", () => {
+  const F1 = "data:image/jpeg;base64,RjE=";
+  const F2 = "data:image/jpeg;base64,RjI=";
+  const F3 = "data:image/jpeg;base64,RjM=";
+
+  /**
+   * 끓던 냄비의 물이 줄어 거품이 사라지고, 수면이 내려간 냄비 내벽에 눌어붙은 띠가 드러난 프레임.
+   * VLM·임베딩은 "기포 없음"에 끌려 S0(안전)로 떨어뜨리기 쉽다(2026-12-02 사용자 지적).
+   */
+  const RESIDUE_S0_JUDGEMENT: VlmJudgement = {
+    state: "S0",
+    risk: 12,
+    confidence: 0.7,
+    captionKo: "거품은 거의 없고 액면이 잔잔하며, 냄비 안쪽 벽에 눌어붙은 띠가 드러났다.",
+    captionEn: "There is almost no foam and the surface is calm, with a dried-on band visible on the inner wall of the pot.",
+    evidence: {
+      ...EVIDENCE_BY_STATE.S0,
+      smoke: { present: false, color: "none" },
+      potBottom: "normal",
+    },
+    potPresent: true,
+  };
+
+  /** 내벽 물때 자국만 말하고, 갈변·눌어붙음 낱말은 쓰지 않는 VLM S0 응답. */
+  const WATERLINE_S0_JUDGEMENT: VlmJudgement = {
+    ...RESIDUE_S0_JUDGEMENT,
+    captionKo: "수면이 내려가 냄비 안쪽 벽에 물때 자국이 남아 있다.",
+    captionEn: "The water level has dropped and a tide mark is left on the inner wall of the pot.",
+  };
+
+  /** 바닥에 원래 그을음이 있는 냄비를 처음부터 S4라고 적은 응답(끓음 이력 없는 오탐 모양). */
+  const SOOT_INNER_WALL_S4: VlmJudgement = {
+    ...SOOT_S4_JUDGEMENT,
+    captionKo: "냄비가 보이며 바닥이 검게 탄화되었고 안쪽 벽에 물때 자국이 있다.",
+    captionEn: "A pot is visible with a blackened bottom and tide marks on the inner wall.",
+  };
+
+  it("끓음(S3) 뒤 거품이 사라지고 내벽 눌어붙은 띠가 보이면 S0로 떨어뜨리지 않고 S4로 잇는다", async () => {
+    const replies: VlmJudgement[] = [JUDGEMENT, RESIDUE_S0_JUDGEMENT];
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => replies.shift() ?? RESIDUE_S0_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S0"),
+    });
+
+    await pipeline.tick();
+    await flush();
+    expect(entries.at(-1)!.analysis.state).toBe("S3");
+
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.source).toBe("vlm+embedding");
+    // 임베딩·VLM 힌트는 S0지만, 끓음 이력 + 내벽 자국이므로 탄화(S4)로 잇는다.
+    expect(entry.analysis.state).toBe("S4");
+    expect(entry.analysis.hint).toBe("S0");
+    expect(entry.analysis.risk).toBeGreaterThanOrEqual(95);
+    expect(entry.analysis.probs.S4).toBeGreaterThan(entry.analysis.probs.S0);
+    expect(entry.analysis.hold).toBe(false);
+    expect(entry.analysis.basis).toContain("끓음(S2·S3)이 있었고");
+    expect(entry.analysis.basis).toContain("S0 대신 S4로 이어 판정");
+    expect(entry.analysis.captionKo).toBe(RESIDUE_S0_JUDGEMENT.captionKo);
+  });
+
+  it("끓음 이력이 없으면 같은 내벽 단서 캡션도 S0로 둔다", async () => {
+    const { pipeline, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(120, F1)],
+      request: async () => RESIDUE_S0_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S0"),
+    });
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S0");
+    expect(entry.analysis.basis).not.toContain("S4로 이어 판정");
+  });
+
+  it("끓음 이력 뒤 임베딩이 S4를 1등으로 뽑으면 근거 없는 S4로 빼지 않는다", async () => {
+    const replies: VlmJudgement[] = [JUDGEMENT, WATERLINE_S0_JUDGEMENT];
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => replies.shift() ?? WATERLINE_S0_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S4"),
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S4");
+    // 내벽 물때 자국은 갈변·눌어붙음 낱말이 없지만, 끓음 이력이 있으면 S4 후보에서 제외하지 않는다.
+    expect(entry.analysis.basis).not.toContain("S4 제외");
+    expect(entry.analysis.embeddingTop).toBe("S4");
+  });
+
+  it("수면 감소 자국만 적힌 응답도 끓음 이력이 있으면 S4 근거로 본다", () => {
+    // 갈변·눌어붙음 낱말이 없어 예전에는 S4 후보에서 빠졌다.
+    expect(ungroundedS4(WATERLINE_S0_JUDGEMENT)).not.toBeNull();
+    expect(ungroundedS4(WATERLINE_S0_JUDGEMENT, { boiled: true })).toBeNull();
+    // 끓음 이력이 없으면 예전처럼 뺀다(처음부터 그을린 냄비 오탐 방지).
+    expect(ungroundedS4(WATERLINE_S0_JUDGEMENT, { boiled: false })).not.toBeNull();
+    // '눌어붙음'이 적힌 캡션은 끓음 이력과 무관하게 기존 갈변 근거로 이미 인정된다.
+    expect(ungroundedS4(RESIDUE_S0_JUDGEMENT, { boiled: false })).toBeNull();
+  });
+
+  it("끓음 이력 뒤 내벽 자국이 있는 정당한 S4는 기준 비교에서 S2로 깎지 않는다", async () => {
+    const replies: VlmJudgement[] = [JUDGEMENT, SOOT_INNER_WALL_S4];
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => replies.shift() ?? SOOT_INNER_WALL_S4,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S4");
+    expect(entry.analysis.basis).toContain("S4 유지");
+    expect(entry.analysis.basis).not.toContain("S4를 S2로 낮춤");
+  });
+
+  it("끓음 이력이 없으면 내벽 자국이 적힌 초기 그을린 냄비 S4는 예전처럼 S2로 낮춘다", async () => {
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2)],
+      request: async () => SOOT_INNER_WALL_S4,
+    });
+    await pipeline.tick();
+    await flush();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S2");
+    expect(entry.analysis.basis).toContain("S4를 S2로 낮춤");
+  });
+
+  it("reset()은 끓음 이력을 지운다(새 조리 세션)", async () => {
+    const replies: VlmJudgement[] = [JUDGEMENT, RESIDUE_S0_JUDGEMENT];
+    const { pipeline, advance, entries } = build({
+      vlm: CONFIG,
+      embedding: EMBEDDING_CONFIG,
+      frames: [makeFrame(100, F1), makeFrame(120, F2), makeFrame(130, F3)],
+      request: async () => replies.shift() ?? RESIDUE_S0_JUDGEMENT,
+      requestEmbedding: fakeEmbedding("S0"),
+    });
+    await pipeline.tick();
+    await flush();
+    expect(entries.at(-1)!.analysis.state).toBe("S3");
+
+    pipeline.reset();
+    advance(3000);
+    await pipeline.tick();
+    await flush();
+
+    const entry = entries.at(-1)!;
+    expect(entry.analysis.state).toBe("S0");
+    expect(entry.analysis.basis).not.toContain("S4로 이어 판정");
+  });
+
+  it("내벽·수면 감소 단서 판별: 잔여물 캡션은 인정하고 잔잔한 캡션은 인정하지 않는다", () => {
+    for (const text of [
+      "냄비 안쪽 벽에 눌어붙은 띠가 드러났다.",
+      "수면이 내려가 냄비 안쪽 벽에 물때 자국이 남았다.",
+      "액면이 낮아지면서 벽면에 갈색 띠가 보인다.",
+      "The water level has dropped and a dried-on ring is visible on the inner wall.",
+    ]) {
+      expect(hasInnerWallResidueEvidence(text)).toBe(true);
+    }
+    for (const text of [
+      "냄비 안에 크림이 부어지고 있습니다.",
+      "물 표면이 잔잔하고 기포가 보이지 않습니다.",
+      "거품이 테두리까지 차올랐다.",
+    ]) {
+      expect(hasInnerWallResidueEvidence(text)).toBe(false);
+    }
   });
 });
