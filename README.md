@@ -1,4 +1,4 @@
-# Stock Overflow — 실시간 냄비 상태 알리미 (overflow-alarm)
+# Stock Overflow — 실시간 냄비 상태 알리미
 
 「Stock Overflow · 실시간 냄비 상태 알리미」 데모 웹앱.
 카메라가 냄비의 끓는 상태를 **문장으로 설명(캡셔닝)**하고, 그 문장을 **의미 임베딩 공간에서
